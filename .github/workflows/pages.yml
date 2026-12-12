@@ -1,9 +1,8 @@
 name: VRCTHAI tablet mirror
 on:
   workflow_dispatch:
-  # Enable only after the owner approves deployment and one manual cycle succeeds.
-  # schedule:
-  #   - cron: '3-58/5 * * * *'
+  schedule:
+    - cron: '3-58/5 * * * *'
 permissions: {}
 concurrency:
   group: vrcthai-single-writer
