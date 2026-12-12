@@ -1,0 +1,95 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import sharp from 'sharp'
+import {buildAtlas,pageName,tile,keyFor} from '../src/atlas.ts'
+import {normalize} from '../src/catalog.ts'
+import {demoRows,demoTime,demoImage,fixture} from '../src/fixture.ts'
+import {files,readBundle,validate} from '../src/bundle.ts'
+import {checkImage, publicIp} from '../src/network.ts'
+
+test('IMG-01 Unity bottom-left UVs, padding and page rollover',()=>{
+  assert.deepEqual(tile('logo',0),{page:0,uv:[2/1024,898/1024,124/1024,124/1024]})
+  assert.equal(tile('logo',64).page,1)
+  assert.equal(tile('banner',32).page,1)
+  assert.equal(tile('banner',31).uv[1],2/1024)
+})
+test('IMG-01 WebP and PNG, stable slots on reorder, no repeated download within the hour',async()=>{
+  const rows=demoRows().slice(0,3)
+  const src=normalize(rows,demoTime)
+  const first=await buildAtlas(src,demoTime,demoImage)
+  assert.equal(first.metrics.downloads,6)
+  assert.equal(first.metrics.missing,0)
+  const more=normalize(rows.reverse(),demoTime+300)
+  const cached=await buildAtlas(more,demoTime+300,demoImage,first.atlas)
+  assert.equal(cached.metrics.downloads,0)
+  assert.deepEqual(cached.atlas.sheets,first.atlas.sheets)
+  const changed=normalize(rows,demoTime+600)
+  changed[1].images.logo='demo:logo/5'
+  const update=await buildAtlas(changed,demoTime+600,demoImage,cached.atlas)
+  assert.equal(update.metrics.downloads,1)
+  assert.notEqual(update.atlas.sheets[0].revision,first.atlas.sheets[0].revision)
+  assert.equal(update.atlas.sheets[1].revision,first.atlas.sheets[1].revision)
+})
+test('IMG-01 removed owner is blanked permanently and a new owner receives a different UV',async()=>{
+  const rows=demoRows()
+  const first=await buildAtlas(normalize(rows.slice(0,2),demoTime),demoTime,demoImage)
+  const fresh=normalize(rows.slice(1,3),demoTime+300)
+  const {atlas}=await buildAtlas(fresh,demoTime+300,demoImage,first.atlas)
+  assert.equal(atlas.indexes.logo.entries[keyFor('100')],undefined)
+  assert.equal(atlas.indexes.logo.entries[keyFor('102')].slot,2)
+  const rgba=await sharp(atlas.pages.get(pageName('logo',0))).raw().toBuffer()
+  assert.equal(rgba[(64*1024+64)*4+3],0)
+  assert.equal(rgba[(64*1024+192)*4+3],255)
+})
+test('IMG-01 invalid, missing, over-budget images and hourly conditional validation',async()=>{
+  const src=normalize(demoRows().slice(0,2),demoTime)
+  src[1].images.banner=''
+  const modified=new Date(demoTime*1000).toUTCString()
+  const first=await buildAtlas(src,demoTime,async u=>u==='demo:logo/0'?{...await demoImage(u),modified}:
+    {status:200,body:u.includes('banner')?Buffer.from('broken'):Buffer.alloc(7*1024*1024)})
+  assert.equal(first.metrics.missing,2)
+  assert.equal(src[0].shop.banner,null)
+  assert.equal(src[1].shop.logo,null)
+  let conditionals=0
+  const next=await buildAtlas(src,demoTime+3600,async(u,stamp)=>{
+    if(stamp===modified){conditionals++;return {status:304,body:Buffer.alloc(0)}}
+    return demoImage(u)
+  },first.atlas)
+  assert.equal(next.metrics.downloads,3)
+  assert.equal(conditionals,1)
+  assert.equal(next.metrics.missing,0)
+  const revoked=await buildAtlas(src,demoTime+7200,async()=>({status:404,body:Buffer.alloc(0)}),next.atlas)
+  assert.equal(revoked.metrics.missing,3)
+  assert.equal(src[0].shop.logo,null)
+  const erased=await sharp(revoked.atlas.pages.get(pageName('logo',0))).raw().toBuffer()
+  assert.equal(erased.some(channel=>channel!==0),false)
+})
+test('IMG-01 full atlas degrades to text without recycling protected slots',async()=>{
+  const src=normalize(demoRows().slice(0,1),demoTime)
+  const empty=await buildAtlas([],demoTime,demoImage)
+  for(const kind of ['logo','banner'] as const){
+    empty.atlas.indexes[kind].next=128
+    const bytes=await sharp({create:{width:1024,height:1024,channels:4,background:'#00000000'}}).png().toBuffer()
+    for(let i=0;i<(kind==='logo'?2:4);i++)empty.atlas.pages.set(pageName(kind,i),bytes)
+  }
+  const built=await buildAtlas(src,demoTime,demoImage,empty.atlas)
+  assert.equal(built.metrics.full,2)
+  assert.equal(built.metrics.downloads,0)
+  assert.equal(src[0].shop.logo,null)
+})
+test('NET-02 manifest, atlas and public file contracts reject crossed revisions',async()=>{
+  const bundle=await fixture()
+  const map=files(bundle)
+  await readBundle(async n=>map.get(n)!)
+  assert.doesNotMatch(JSON.stringify(bundle.catalog),/demo:|member|staff|instance_id/)
+  map.set('atlas/logo-00.png',map.get('atlas/banner-00.png')!)
+  await assert.rejects(readBundle(async n=>map.get(n)!),/SHEET_HASH/)
+  bundle.status.catalogVersion='newer'
+  await assert.rejects(validate(bundle),/CATALOG_VERSION/)
+})
+test('Network policy blocks non-public addresses and non-allowlisted origins',()=>{
+  for(const ip of ['127.0.0.1','169.254.169.254','192.168.1.2','::1','::ffff:10.1.2.3'])assert.equal(publicIp(ip),false)
+  const hosts=['media.example.org']
+  assert.equal(checkImage('https://media.example.org/logo.png',hosts).hostname,hosts[0])
+  for(const url of ['http://media.example.org/x','https://media.example.org:8443/x','https://fake-media.example.org/x','https://me@media.example.org/x','https://127.0.0.1/x'])assert.throws(()=>checkImage(url,hosts))
+})

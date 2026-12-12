@@ -1,0 +1,8 @@
+node_modules/
+out/
+.staging-*/
+.last-good/
+.live-*/
+.env*
+*.log
+*.tsbuildinfo

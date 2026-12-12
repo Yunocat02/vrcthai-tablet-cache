@@ -1,0 +1,94 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {RateLimit} from '../src/atlas.ts'
+import {demoTime,demoRows} from '../src/fixture.ts'
+import {type Bundle} from '../src/bundle.ts'
+import {run,type Runner,initial, timeToRetry} from '../src/sync.ts'
+
+function setup(){
+  const state={guard:{...initial},now:demoTime,calls:[] as string[],published:undefined as Bundle|undefined}
+  const deps:Runner={
+    now:()=>state.now,
+    read:async()=>({...state.guard}),
+    save:async g=>{state.guard={...g}},
+    restore:async()=>state.published!,
+    page:async()=>{
+      state.calls.push('shops')
+      return demoRows().slice(0,2).map(r=>({...r,shop_info:{...r.shop_info,shop_logo_url:null,shop_promote_url:null}}))
+    },
+    live:async()=>{
+      state.calls.push('live')
+      return {status:200,etag:'W/"abc"',data:{updated_at:state.now,open_shops:{
+        '100':{shop_id:100,is_open:true,occupants:4,updated_at:state.now}
+      }}}
+    },
+    image:async()=>{throw new Error('UNEXPECTED_IMAGE')},
+    stage:async bundle=>{state.published=bundle}
+  }
+  return {deps,state}
+}
+test('NET-01 admission survives fresh runner, 304 reuses only verified live data',async()=>{
+  const {deps,state}=setup()
+  assert.equal((await run(deps)).ready,true)
+  const v=state.published!.manifest
+  state.now+=299
+  assert.equal((await run({...deps})).ready,false)
+  assert.deepEqual(state.calls,['shops','live'])
+  state.now++
+  await run({...deps,live:async etag=>{assert.equal(etag,'W/"abc"');return {status:304}}})
+  assert.equal(state.published!.status.items['100'].occupants,4)
+  assert.equal(state.published!.status.items['100'].checkedAt,demoTime)
+  assert.equal(state.published!.manifest.catalogVersion,v.catalogVersion)
+  assert.notEqual(state.published!.manifest.statusVersion,v.statusVersion)
+})
+test('NET-01 304 without prior data, invalid guard, guard write failure and cancellation all fail closed',async()=>{
+  const {deps,state}=setup()
+  await assert.rejects(run({...deps,save:async()=>{throw new Error('UNAVAILABLE')}}),/UNAVAILABLE/)
+  state.guard.busy=true
+  await assert.rejects(run(deps),/UNFINISHED/)
+  state.guard.busy=false;state.guard.blockedUntil=NaN
+  await assert.rejects(run(deps),/INVALID/)
+  state.guard.blockedUntil=0
+  assert.deepEqual(state.calls,[])
+  await assert.rejects(run({...deps,live:async()=>({status:304})}),/WITHOUT_CACHE/)
+  assert.equal(state.published,undefined)
+})
+test('NET-01 429 stops all remaining calls, persistent global cooldown and HTTP dates',async()=>{
+  const {deps,state}=setup()
+  await assert.rejects(run({...deps,page:async()=>{throw new RateLimit('620')}}),/RATE_LIMIT/)
+  assert.equal(state.guard.blockedUntil,demoTime+620)
+  state.now+=619
+  assert.equal((await run({...deps})).ready,false)
+  assert.deepEqual(state.calls,[])
+  state.now++
+  await assert.rejects(run({...deps,live:async()=>{throw new RateLimit()}}),/RATE_LIMIT/)
+  assert.equal(state.guard.blockedUntil,state.now+1800)
+  assert.equal(timeToRetry(new Date((state.now+500)*1000).toUTCString(),state.now,0),state.now+500)
+  assert.equal(timeToRetry('not a time',state.now,0),state.now+900)
+  assert.equal(state.published,undefined)
+})
+test('NET-01 image 429 terminates without refreshing another image and respects one hour',async()=>{
+  const {deps,state}=setup()
+  let count=0
+  await assert.rejects(run({...deps,page:async()=>demoRows(),image:async()=>{count++;throw new RateLimit('300')}}),/RATE_LIMIT/)
+  assert.equal(count,1)
+  assert.equal(state.guard.blockedUntil,state.now+3600)
+})
+test('NET-01 partial catalog, timeout, 5xx, stale cache and sensitive metadata',async()=>{
+  const {deps,state}=setup()
+  await run(deps)
+  const old=state.published!
+  state.now+=300
+  await assert.rejects(run({...deps,page:async()=>{throw new Error('timeout')}}),/timeout/)
+  assert.equal(state.published,old)
+  state.now+=300
+  const catalogCheck=state.now
+  await run({...deps,live:async()=>{state.now+=12;return {status:503}}})
+  assert.equal(state.published!.status.items['100'].source,'catalog')
+  assert.equal(state.published!.manifest.statusCheckedAt,catalogCheck)
+  assert.doesNotMatch(JSON.stringify(state.guard),/demo:|staff|active_instances/)
+  state.now+=300
+  await assert.rejects(run({...deps,restore:async()=>old}),/CACHE_MISMATCH/)
+  state.published=undefined
+  await assert.rejects(run({...deps}),/MISSING_PUBLISHED_CACHE/)
+})

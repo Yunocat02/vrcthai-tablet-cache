@@ -1,0 +1,91 @@
+import {buildAtlas, RateLimit, type LoadImage} from './atlas.ts'
+import {check,hash,mergeLive,normalize,paginate,reuseLive} from './catalog.ts'
+import {createBundle,validate,type Bundle} from './bundle.ts'
+
+export type Guard={
+  lastStart:number, blockedUntil:number, strikes:number, busy:boolean, manifestHash:string, etag:string
+}
+export const initial:Guard={lastStart:0,blockedUntil:0,strikes:0,busy:false,manifestHash:'',etag:''}
+export type Live={status:number,data?:unknown,etag?:string}
+export type Runner={
+  now:()=>number
+  read:()=>Promise<Guard>
+  save:(guard:Guard)=>Promise<void>
+  restore:(expectedHash:string)=>Promise<Bundle>
+  page:(offset:number)=>Promise<unknown>
+  live:(etag:string)=>Promise<Live>
+  image:LoadImage
+  stage:(bundle:Bundle)=>Promise<void>
+}
+export function timeToRetry(raw:string|undefined,now:number,strikes:number) {
+  const fallback=now+900*2**Math.min(6,strikes)
+  if(!raw)return fallback
+  if(/^\d+$/.test(raw.trim())){
+    const t=now+Number(raw)
+    return Number.isSafeInteger(t)?t:Number.MAX_SAFE_INTEGER
+  }
+  const parsed=Date.parse(raw)
+  return Number.isFinite(parsed)&&parsed>now*1000?Math.ceil(parsed/1000):fallback
+}
+export function canStart(g:Guard,now:number){
+  check(g&&typeof g.busy==='boolean'&&typeof g.manifestHash==='string'&&typeof g.etag==='string'&&
+    [g.lastStart,g.blockedUntil,g.strikes].every(n=>Number.isSafeInteger(n)&&n>=0)&&
+    (!g.manifestHash||/^[0-9a-f]{64}$/.test(g.manifestHash))&&
+    (!g.etag||/^(W\/)?"[\w.-]{1,128}"$/.test(g.etag)),'GUARD_MISSING_OR_INVALID')
+  check(!g.busy,'GUARD_UNFINISHED')
+  return now>=Math.max(g.lastStart+300,g.blockedUntil)
+}
+export async function run(r:Runner){
+  const g=await r.read()
+  if(!canStart(g,r.now()))return {ready:false}
+  const prev=g.manifestHash?await r.restore(g.manifestHash):undefined
+  check(!g.manifestHash||prev,'MISSING_PUBLISHED_CACHE')
+  if(prev){await validate(prev);check(hash(prev.manifest)===g.manifestHash,'CACHE_MISMATCH')}
+  // A persistent reservation is required before touching upstream, even after a cancellation.
+  const reservation:Guard={...g,lastStart:r.now(),busy:true}
+  await r.save(reservation)
+  let startedImages=false
+  let result:Bundle,etag='',metrics
+  try{
+    const rows=await paginate(r.page)
+    const checked=r.now()
+    let statusCheckedAt=checked
+    const src=normalize(rows,checked,prev?.catalog.shops.length)
+    try{
+      const live=await r.live(g.etag)
+      if(live.status===304){
+        check(g.etag&&prev,'LIVE_304_WITHOUT_CACHE')
+        reuseLive(src,prev.status,r.now())
+        etag=g.etag
+      }else{
+        check(live.status===200,'BAD_LIVE')
+        mergeLive(src,live.data,r.now())
+        if(live.etag&&/^(W\/)?"[\w.-]{1,128}"$/.test(live.etag))etag=live.etag
+      }
+      statusCheckedAt=r.now()
+    }catch(error){
+      if(error instanceof RateLimit||error instanceof Error&&error.message==='LIVE_304_WITHOUT_CACHE')throw error
+      // Complete fresh catalog flags are still usable if the optional live feed fails.
+      console.warn('LIVE_UNAVAILABLE_USING_CATALOG')
+    }
+    startedImages=true
+    const built=await buildAtlas(src,r.now(),r.image,prev?.atlas)
+    metrics=built.metrics
+    result=createBundle(src,built.atlas,checked,statusCheckedAt)
+    await validate(result)
+    await r.stage(result)
+  }catch(error){
+    const limited=error instanceof RateLimit
+    const now=r.now()
+    const blockedUntil=Math.max(
+      limited?timeToRetry(error.retryAfter,now,g.strikes):0,
+      startedImages?now+3600:0,reservation.lastStart+300
+    )
+    await r.save({...reservation,busy:false,blockedUntil,strikes:g.strikes+(limited?1:0)})
+    throw error
+  }
+  // If deployment fails after this point, verify the published manifest during recovery.
+  // A stale CDN or an aborted deployment must never reset the slot allocator.
+  await r.save({...reservation,busy:false,strikes:0,blockedUntil:0,etag,manifestHash:hash(result.manifest)})
+  return {ready:true,shops:result.catalog.shops.length,...metrics}
+}

@@ -1,0 +1,27 @@
+{
+  "name": "vrcthai-tablet-cache",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "author": "Yunocat ༊∗·˚",
+  "engines": {
+    "node": ">=24.12 <25"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.ts",
+    "build": "node src/cli.ts fixture",
+    "dry-run": "node src/cli.ts dry-run",
+    "validate": "node src/cli.ts validate",
+    "sync:pages": "node src/cli.ts sync",
+    "check": "npm run typecheck && npm test && npm run build && npm run validate"
+  },
+  "dependencies": {
+    "ipaddr.js": "2.5.0",
+    "sharp": "0.35.6"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3"
+  }
+}

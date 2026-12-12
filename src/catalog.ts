@@ -1,0 +1,167 @@
+import { createHash } from 'node:crypto'
+
+export type Kind = 'logo' | 'banner'
+export const kinds: Kind[] = ['logo', 'banner']
+export type Tile = {page:number, uv: [number,number,number,number]}
+export type Shop = {
+  id:string, name:string, slug:string, description:string, location:string, tags:string[],
+  windows: [number, number][], scheduleUnknown:boolean, logo:Tile|null, banner:Tile|null
+}
+export type Status = {
+  state:'open'|'closed'|'unknown', occupants:number|null, checkedAt:number, source:'catalog'|'live'
+}
+export type Catalog = {schemaVersion:1, catalogVersion:string, shops:Shop[]}
+export type StatusFile = {schemaVersion:1,catalogVersion:string,statusVersion:string,items:Record<string,Status>}
+export type ObjectRow = Record<string,unknown>
+export type Source = {shop:Shop, status:Status, images:Record<Kind,string>}
+export const dict = (v:unknown):v is ObjectRow => v!=null && typeof v==='object' && !Array.isArray(v)
+export const list = (v:unknown):unknown[] => Array.isArray(v) ? v : []
+export const hash = (v:unknown) => createHash('sha256').update(Buffer.isBuffer(v) ? v : JSON.stringify(v)).digest('hex')
+export function check(test:unknown, code:string): asserts test {
+  if(!test) throw new Error(code)
+}
+export function idOf(v:unknown) {
+  const id=typeof v==='string' || Number.isSafeInteger(v) ? String(v) : ''
+  return /^[1-9][0-9]{0,19}$/.test(id) ? id : ''
+}
+export function clean(v:unknown, limit:number) {
+  if(typeof v!=='string') return ''
+  return v.normalize('NFC').replace(/<[^<>]*>/gu,'').replace(/[<>\p{Cc}\p{Cf}]/gu,' ')
+    .replace(/\s+/g,' ').trim().slice(0,limit).toWellFormed()
+}
+function safeText(v:unknown,limit:number) {
+  // Shop copy must stay display-only. Exclude URLs, emails, handles and platform identifiers.
+  const t=clean(v,limit*4)
+  return clean(t.replace(/(?:https?:\/\/|www\.|discord\.gg\/|(?:usr|grp|wrld)_[\w-]+|\S*@)\S*/gi,''),limit)
+}
+const DAY=86400, ICT=7*3600
+const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']
+function clock(v:unknown) {
+  if(typeof v!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(v))return null
+  return Number(v.slice(0,2))*3600 + Number(v.slice(3))*60
+}
+export function expand(schedules:unknown, now:number) {
+  const midnight=Math.floor((now+ICT)/DAY)*DAY-ICT
+  const result=new Map<string,[number,number]>()
+  let scheduleUnknown=!Array.isArray(schedules)
+  function add(start:number, end:number){
+    if(end>midnight)result.set(start+'/'+end,[start,end])
+  }
+  for(const row of list(schedules)){
+    if(!dict(row)||row.is_active!==true){
+      if(!dict(row)||row.is_active!==false)scheduleUnknown=true
+      continue
+    }
+    const open=clock(row.open_time), close=clock(row.close_time)
+    if(open===null||close===null||open===close){ scheduleUnknown=true;continue }
+    const finish=close+(close<open?DAY:0)
+    const value=row.schedule_value, type=row.schedule_type
+    if(type==='ONCE' && typeof value==='string' && /^\d{4}-\d\d-\d\d$/.test(value)){
+      const day=Date.parse(value+'T00:00:00Z')
+      if(Number.isFinite(day)&&new Date(day).toISOString().slice(0,10)===value){
+        add(day/1000-ICT+open,day/1000-ICT+finish)
+        continue
+      }
+    }
+    const weekly=type==='WEEKLY' && typeof value==='string' && weekdays.includes(value)
+    const monthly=type==='MONTHLY' && typeof value==='string' && /^(0?[1-9]|[12]\d|3[01])$/.test(value)
+    if(!weekly&&!monthly){scheduleUnknown=true;continue}
+    // 70 days cover the longest gap between two 31st days, including a seven-day viewport.
+    for(let i=-1;i<=70;i++){
+      const day=midnight+i*DAY, dt=new Date((day+ICT)*1000)
+      if(weekly?weekdays[dt.getUTCDay()]===value:dt.getUTCDate()===Number(value)){
+        add(day+open,day+finish)
+        if(i>=7)break
+      }
+    }
+  }
+  const sorted=[...result.values()].sort(([a,b],[c,d])=>a-c||b-d)
+  const next=sorted.findIndex(([start])=>start>=midnight+7*DAY)
+  return {windows: next===-1?sorted:sorted.slice(0,next+1),scheduleUnknown}
+}
+
+export async function paginate(getPage:(offset:number)=>Promise<unknown>){
+  const seen=new Set<string>(), rows:unknown[]=[]
+  for(let page=0; page<50; page++){
+    const batch=await getPage(page*50)
+    check(Array.isArray(batch)&&batch.length<=50,'CATALOG_PAGE')
+    const sig=hash(batch.map(row=>row?.shop_info?.shop_id))
+    check(!seen.has(sig),'CATALOG_DUPLICATE_PAGE')
+    seen.add(sig);rows.push(...batch)
+    if(batch.length<50)return rows
+  }
+  throw new Error('CATALOG_PAGE_LIMIT')
+}
+function status(raw:ObjectRow, now:number, source:Status['source']):Status {
+  const n=raw.occupants
+  return {
+    state:raw.is_open===true?'open':raw.is_open===false?'closed':'unknown',
+    occupants:typeof n==='number' && Number.isSafeInteger(n) && n>=0 && n<=1_000_000 ? n:null,
+    checkedAt:now,source
+  }
+}
+function image(v:unknown){
+  return typeof v==='string'&&v.length<=2048?v:''
+}
+export function normalize(rows:unknown[], now:number, previousCount=0){
+  const excluded=new Set<string>(), byId=new Map<string, Source>()
+  for(const row of rows){
+    check(dict(row)&&dict(row.shop_info),'CATALOG_SHAPE')
+    const info=row.shop_info, id=idOf(info.shop_id)
+    check(id,'CATALOG_ID')
+    const name=safeText(info.shop_name,96)
+    if(!name||info.is_archived!==false){excluded.add(id);continue}
+    const s=status(row,now,'catalog')
+    const prior=byId.get(id)
+    if(prior){
+      if(prior.status.state!==s.state) prior.status.state='unknown'
+      if(prior.status.occupants!==s.occupants) prior.status.occupants=null
+      continue
+    }
+    const tags=list(row.tags).filter(dict).map(t=>safeText(t.tag_name,32)).filter(Boolean)
+    const location=list(row.locations).filter(dict).map(t=>safeText(t.location_name,120)).find(Boolean)||''
+    const description=String(info.description_mode).toLowerCase()==='custom'?safeText(info.custom_description,480):''
+    const shop:Shop={id,name,slug:safeText(info.slug,96),description,location,
+      tags:[...new Set(tags)].sort().slice(0,12), ...expand(row.schedules,now),logo:null,banner:null}
+    byId.set(id,{shop,status:s,images:{logo:image(info.shop_logo_url),banner:image(info.shop_promote_url)}})
+  }
+  for(const id of excluded)byId.delete(id)
+  check(byId.size>0 && byId.size>=previousCount/2,'CATALOG_SUSPICIOUS_DROP')
+  return [...byId.values()].sort((a,b)=>a.shop.id.localeCompare(b.shop.id,'en'))
+}
+
+function stamp(v:unknown, now:number) {
+  if(typeof v!=='number'||!Number.isSafeInteger(v))return 0
+  const n=v>=1e12?Math.floor(v/1000):v
+  return n>=1_600_000_000 && n<=now+60 ? n:0
+}
+export function mergeLive(sources:Source[], live:unknown, now:number){
+  check(dict(live)&&dict(live.open_shops),'LIVE_SHAPE')
+  const asOf=stamp(live.updated_at,now)
+  check(asOf,'LIVE_TIME')
+  const open=new Map<string,Status>()
+  for(const [id,row] of Object.entries(live.open_shops)){
+    check(dict(row)&&idOf(row.shop_id)===id&&row.is_open===true,'LIVE_ID')
+    const entryTime=stamp(row.updated_at, now)
+    const observed=Math.min(entryTime,asOf,now)
+    if(observed>0 && now-observed<=900)open.set(id,status(row,observed,'live'))
+  }
+  for(const src of sources){
+    const next=open.get(src.shop.id)
+    if(!next)continue
+    if(src.status.state==='closed'&&next.checkedAt<src.status.checkedAt){
+      src.status={...src.status,state:'unknown',occupants:null}
+    }else src.status=next
+  }
+}
+// Use only a validated previous live response, never treat absence from the live set as closure.
+export function reuseLive(sources:Source[], previous:StatusFile|undefined, now:number) {
+  check(previous,'LIVE_304_WITHOUT_CACHE')
+  for(const src of sources){
+    const old=previous.items[src.shop.id]
+    if(old?.source==='live'&&old.state==='open'&&old.checkedAt<=now&&now-old.checkedAt<=900){
+      if(src.status.state==='closed')src.status={...src.status,state:'unknown',occupants:null}
+      else src.status={...old}
+    }
+  }
+}

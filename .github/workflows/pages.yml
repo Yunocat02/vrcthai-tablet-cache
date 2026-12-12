@@ -1,0 +1,75 @@
+name: VRCTHAI tablet mirror
+on:
+  workflow_dispatch:
+  # Enable only after the owner approves deployment and one manual cycle succeeds.
+  # schedule:
+  #   - cron: '3-58/5 * * * *'
+permissions: {}
+concurrency:
+  group: vrcthai-single-writer
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'Yunocat02/vrcthai-tablet-cache' && github.ref == 'refs/heads/main' && vars.VRCTHAI_APPROVED == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      ready: ${{ steps.sync.outputs.ready }}
+      artifact: ${{ steps.pack.outputs.artifact_id }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: true
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24.22.0'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run check
+      - id: sync
+        run: npm run sync:pages
+        env:
+          IMAGE_HOSTS: ${{ vars.IMAGE_HOSTS }}
+          VRCTHAI_APPROVED: ${{ vars.VRCTHAI_APPROVED }}
+      - if: steps.sync.outputs.ready == 'true'
+        run: cp site/index.html .live-site/index.html
+      - id: pack
+        if: steps.sync.outputs.ready == 'true'
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        with:
+          path: .live-site/
+          retention-days: 1
+  deploy:
+    if: needs.prepare.outputs.ready == 'true'
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+  cleanup:
+    if: always() && needs.prepare.outputs.artifact != ''
+    needs: [prepare, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Remove this run's temporary Pages artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.prepare.outputs.artifact }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          route="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
+          [[ "$(gh api "$route" --jq .workflow_run.id)" == "$GITHUB_RUN_ID" ]]
+          gh api --method DELETE "$route"
