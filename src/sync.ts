@@ -1,5 +1,5 @@
 import {buildAtlas, RateLimit, type LoadImage} from './atlas.ts'
-import {check,hash,mergeLive,normalize,paginate,reuseLive} from './catalog.ts'
+import {check,hash,mergeLive,normalize,paginate,parseNews,reuseLive} from './catalog.ts'
 import {createBundle,validate,type Bundle} from './bundle.ts'
 
 export type Guard={
@@ -8,6 +8,7 @@ export type Guard={
 export const initial:Guard={lastStart:0,blockedUntil:0,strikes:0,busy:false,manifestHash:'',etag:''}
 export type Live={status:number,data?:unknown,etag?:string}
 export type Runner={
+  news?:unknown
   now:()=>number
   read:()=>Promise<Guard>
   save:(guard:Guard)=>Promise<void>
@@ -36,6 +37,7 @@ export function canStart(g:Guard,now:number){
   return now>=Math.max(g.lastStart+300,g.blockedUntil)
 }
 export async function run(r:Runner){
+  const news=parseNews(r.news===undefined?[]:r.news)
   const g=await r.read()
   if(!canStart(g,r.now()))return {ready:false}
   const prev=g.manifestHash?await r.restore(g.manifestHash):undefined
@@ -71,7 +73,7 @@ export async function run(r:Runner){
     startedImages=true
     const built=await buildAtlas(src,r.now(),r.image,prev?.atlas)
     metrics=built.metrics
-    result=createBundle(src,built.atlas,checked,statusCheckedAt)
+    result=createBundle(src,built.atlas,checked,statusCheckedAt,news)
     await validate(result)
     await r.stage(result)
   }catch(error){

@@ -45,7 +45,7 @@ test('DATA-02 strips markup, secrets and unknown fields, keeps valid Thai and se
   assert.equal(normalize([row],demoTime)[0].shop.description,'')
 })
 const weekly={schedule_type:'WEEKLY',is_active:true,schedule_value:'Friday',open_time:'22:00',close_time:'02:00'}
-test('TIME-01 Friday-to-Saturday [start,end) in Bangkok and seven days plus next',()=>{
+test('TIME-01 Friday-to-Saturday [start,end) in GMT+7 and seven days plus next',()=>{
   const before=date('2026-12-12T01:59'), end=before+60
   const {windows}=expand([weekly,weekly],before)
   assert.equal(windows.length,3)

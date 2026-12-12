@@ -5,15 +5,20 @@ export const kinds: Kind[] = ['logo', 'banner']
 export type Tile = {page:number, uv: [number,number,number,number]}
 export type Shop = {
   id:string, name:string, slug:string, description:string, location:string, tags:string[],
+  adultOnly?:boolean,
   windows: [number, number][], scheduleUnknown:boolean, logo:Tile|null, banner:Tile|null
 }
 export type Status = {
   state:'open'|'closed'|'unknown', occupants:number|null, checkedAt:number, source:'catalog'|'live'
 }
-export type Catalog = {schemaVersion:1, catalogVersion:string, shops:Shop[]}
+export type News = {
+  id:string, shopId:string, kind:'news'|'event', titleTh:string, titleEn:string,
+  bodyTh:string, bodyEn:string, start:number, end:number
+}
+export type Catalog = {schemaVersion:1, catalogVersion:string, shops:Shop[], news?:News[]}
 export type StatusFile = {schemaVersion:1,catalogVersion:string,statusVersion:string,items:Record<string,Status>}
 export type ObjectRow = Record<string,unknown>
-export type Source = {shop:Shop, status:Status, images:Record<Kind,string>}
+export type Source = {shop:Shop, status:Status, images:Record<Kind,string>, once:[number,number][]}
 export const dict = (v:unknown):v is ObjectRow => v!=null && typeof v==='object' && !Array.isArray(v)
 export const list = (v:unknown):unknown[] => Array.isArray(v) ? v : []
 export const hash = (v:unknown) => createHash('sha256').update(Buffer.isBuffer(v) ? v : JSON.stringify(v)).digest('hex')
@@ -34,15 +39,16 @@ function safeText(v:unknown,limit:number) {
   const t=clean(v,limit*4)
   return clean(t.replace(/(?:https?:\/\/|www\.|discord\.gg\/|(?:usr|grp|wrld)_[\w-]+|\S*@)\S*/gi,''),limit)
 }
-const DAY=86400, ICT=7*3600
+const DAY=86400, GMT7=7*3600
 const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']
 function clock(v:unknown) {
   if(typeof v!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(v))return null
   return Number(v.slice(0,2))*3600 + Number(v.slice(3))*60
 }
 export function expand(schedules:unknown, now:number) {
-  const midnight=Math.floor((now+ICT)/DAY)*DAY-ICT
+  const midnight=Math.floor((now+GMT7)/DAY)*DAY-GMT7
   const result=new Map<string,[number,number]>()
+  const once=new Map<string,[number,number]>()
   let scheduleUnknown=!Array.isArray(schedules)
   function add(start:number, end:number){
     if(end>midnight)result.set(start+'/'+end,[start,end])
@@ -59,7 +65,10 @@ export function expand(schedules:unknown, now:number) {
     if(type==='ONCE' && typeof value==='string' && /^\d{4}-\d\d-\d\d$/.test(value)){
       const day=Date.parse(value+'T00:00:00Z')
       if(Number.isFinite(day)&&new Date(day).toISOString().slice(0,10)===value){
-        add(day/1000-ICT+open,day/1000-ICT+finish)
+        const start=day/1000-GMT7+open, end=day/1000-GMT7+finish
+        add(start,end)
+        if(end>now&&start>=1_600_000_000&&end<4_102_444_800)
+          once.set(start+'/'+end,[start,end])
         continue
       }
     }
@@ -68,7 +77,7 @@ export function expand(schedules:unknown, now:number) {
     if(!weekly&&!monthly){scheduleUnknown=true;continue}
     // 70 days cover the longest gap between two 31st days, including a seven-day viewport.
     for(let i=-1;i<=70;i++){
-      const day=midnight+i*DAY, dt=new Date((day+ICT)*1000)
+      const day=midnight+i*DAY, dt=new Date((day+GMT7)*1000)
       if(weekly?weekdays[dt.getUTCDay()]===value:dt.getUTCDate()===Number(value)){
         add(day+open,day+finish)
         if(i>=7)break
@@ -77,7 +86,7 @@ export function expand(schedules:unknown, now:number) {
   }
   const sorted=[...result.values()].sort(([a,b],[c,d])=>a-c||b-d)
   const next=sorted.findIndex(([start])=>start>=midnight+7*DAY)
-  return {windows: next===-1?sorted:sorted.slice(0,next+1),scheduleUnknown}
+  return {windows: next===-1?sorted:sorted.slice(0,next+1),scheduleUnknown,once:[...once.values()]}
 }
 
 export async function paginate(getPage:(offset:number)=>Promise<unknown>){
@@ -112,22 +121,72 @@ export function normalize(rows:unknown[], now:number, previousCount=0){
     const name=safeText(info.shop_name,96)
     if(!name||info.is_archived!==false){excluded.add(id);continue}
     const s=status(row,now,'catalog')
+    const tags=list(row.tags).filter(dict).map(t=>safeText(t.tag_name,32)).filter(Boolean)
+    const adultOnly=tags.some(t=>/^(?:nsfw|18\s*\+)$/i.test(t.normalize('NFKC')))
     const prior=byId.get(id)
     if(prior){
+      prior.shop.adultOnly ||= adultOnly
       if(prior.status.state!==s.state) prior.status.state='unknown'
       if(prior.status.occupants!==s.occupants) prior.status.occupants=null
       continue
     }
-    const tags=list(row.tags).filter(dict).map(t=>safeText(t.tag_name,32)).filter(Boolean)
     const location=list(row.locations).filter(dict).map(t=>safeText(t.location_name,120)).find(Boolean)||''
     const description=String(info.description_mode).toLowerCase()==='custom'?safeText(info.custom_description,480):''
-    const shop:Shop={id,name,slug:safeText(info.slug,96),description,location,
-      tags:[...new Set(tags)].sort().slice(0,12), ...expand(row.schedules,now),logo:null,banner:null}
-    byId.set(id,{shop,status:s,images:{logo:image(info.shop_logo_url),banner:image(info.shop_promote_url)}})
+    const {once,...schedule}=expand(row.schedules,now)
+    const shop:Shop={id,name,slug:safeText(info.slug,96),description,location,adultOnly,
+      tags:[...new Set(tags)].sort().slice(0,12),...schedule,logo:null,banner:null}
+    byId.set(id,{shop,once,status:s,images:{logo:image(info.shop_logo_url),banner:image(info.shop_promote_url)}})
   }
   for(const id of excluded)byId.delete(id)
   check(byId.size>0 && byId.size>=previousCount/2,'CATALOG_SUSPICIOUS_DROP')
   return [...byId.values()].sort((a,b)=>a.shop.id.localeCompare(b.shop.id,'en'))
+}
+
+// Local editorial copy only. Reject malformed entries before any upstream request.
+export function parseNews(input:unknown):News[]{
+  check(Array.isArray(input)&&input.length<=50,'NEWS_COUNT')
+  const used=new Set<string>()
+  function text(value:unknown,max:number){
+    check(typeof value==='string'&&value.length>0&&safeText(value,max)===value,'NEWS_TEXT')
+    return value
+  }
+  function time(value:unknown){
+    check(typeof value==='number'&&Number.isSafeInteger(value)&&
+      (value===0||value>=1_600_000_000&&value<4_102_444_800),'NEWS_TIME')
+    return value
+  }
+  return input.map((r:unknown)=>{
+    check(dict(r)&&Object.keys(r).length===9,'NEWS_SHAPE')
+    const {id,shopId,kind}=r
+    check(typeof id==='string'&&/^[a-z0-9_-]{1,64}$/.test(id)&&!used.has(id),'NEWS_ID')
+    used.add(id)
+    check(shopId===''||idOf(shopId)===shopId,'NEWS_SHOP')
+    check(kind==='news'||kind==='event','NEWS_KIND')
+    const start=time(r.start),end=time(r.end)
+    check((!end||end>start)&&(kind==='news'||start>0&&end>0),'NEWS_RANGE')
+    return {id,shopId,kind,titleTh:text(r.titleTh,96),titleEn:text(r.titleEn,96),
+      bodyTh:text(r.bodyTh,360),bodyEn:text(r.bodyEn,360),start,end}
+  })
+}
+export function visibleNews(news:News[],ids:Set<string>,now:number){
+  return news.filter(n=>(!n.shopId||ids.has(n.shopId))&&(!n.end||now<n.end)&&
+    (n.kind==='event'||n.start<=now))
+}
+
+export function newsFor(sources:Source[],entries:News[],now:number){
+  const news=visibleNews(entries,new Set(sources.map(src=>src.shop.id)),now)
+  const specials:News[]=[]
+  for(const {shop,once} of sources){
+    const title=safeText(shop.name,96)
+    if(!title)continue
+    for(const [start,end] of once){
+      const id='once-'+shop.id+'-'+start+'-'+end
+      if(end<=now||news.some(n=>n.id===id||n.kind==='event'&&n.shopId===shop.id&&n.start===start))continue
+      specials.push({id,shopId:shop.id,kind:'event',start,end,
+        titleTh:title,titleEn:title,bodyTh:'รอบเปิดพิเศษตามตารางร้าน',bodyEn:'One-time opening on the shop schedule.'})
+    }
+  }
+  return news.concat(specials.sort((a,b)=>a.start-b.start||a.end-b.end)).slice(0,50)
 }
 
 function stamp(v:unknown, now:number) {

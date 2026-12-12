@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import sharp from 'sharp'
-import {check,hash,idOf,kinds,type Catalog,type Source,type StatusFile} from './catalog.ts'
+import {check,hash,idOf,kinds,newsFor,parseNews,visibleNews,type Catalog,type News,type Source,type StatusFile} from './catalog.ts'
 import {keyFor,tile,pageName,perPage,caps,type Atlas,type Sheet} from './atlas.ts'
 
 export type Manifest={
@@ -10,14 +10,15 @@ export type Manifest={
 }
 export type Bundle={manifest:Manifest,catalog:Catalog,status:StatusFile,atlas:Atlas}
 
-export function createBundle(sources:Source[],atlas:Atlas,catalogCheckedAt:number,statusCheckedAt:number):Bundle {
+export function createBundle(sources:Source[],atlas:Atlas,catalogCheckedAt:number,statusCheckedAt:number,entries:News[]=[]):Bundle {
   const shops=sources.map(src=>src.shop)
+  const news=newsFor(sources,entries,catalogCheckedAt)
   const items=Object.fromEntries(sources.map(src=>[src.shop.id,src.status]))
-  const catalogVersion=hash(shops),statusVersion=hash({catalogVersion,items})
+  const catalogVersion=hash({shops,news}),statusVersion=hash({catalogVersion,items})
   return {
     manifest:{schemaVersion:1,catalogVersion,statusVersion,catalogCheckedAt,statusCheckedAt,
       atlases:atlas.sheets,layoutHash:hash(atlas.indexes)},
-    catalog:{schemaVersion:1,catalogVersion,shops},
+    catalog:{schemaVersion:1,catalogVersion,shops,news},
     status:{schemaVersion:1,catalogVersion,statusVersion,items},
     atlas
   }
@@ -29,7 +30,9 @@ export async function validate(bundle:Bundle) {
   check([m,c,s].every(f=>f.schemaVersion===1),'SCHEMA')
   check(stamp(m.catalogCheckedAt)&&stamp(m.statusCheckedAt),'TIMESTAMP')
   check([m,c,s].every(doc=>JSON.stringify(doc).length<=2_000_000),'CLIENT_JSON_LIMIT')
-  check(hash(c.shops)===m.catalogVersion&&c.catalogVersion===m.catalogVersion&&
+  // Restore the previous v1 feed once, preserving every reserved UV and timer.
+  const legacy=c.news===undefined
+  check(hash(legacy?c.shops:{shops:c.shops,news:c.news})===m.catalogVersion&&c.catalogVersion===m.catalogVersion&&
     s.catalogVersion===m.catalogVersion,'CATALOG_VERSION')
   check(s.statusVersion===m.statusVersion&&hash({catalogVersion:m.catalogVersion,items:s.items})===m.statusVersion,'STATUS_VERSION')
   check(hash(a.indexes)===m.layoutHash&&hash(a.sheets)===hash(m.atlases),'LAYOUT_VERSION')
@@ -40,6 +43,7 @@ export async function validate(bundle:Bundle) {
     ids.add(r.id);owners.add(keyFor(r.id))
     check(str(r.name,96)&&r.name&&str(r.slug,96)&&str(r.description,480)&&str(r.location,120),'SHOP_TEXT')
     check(Array.isArray(r.tags)&&r.tags.length<=12&&r.tags.every(t=>str(t,32)),'TAGS')
+    check(legacy||typeof r.adultOnly==='boolean','AGE_FLAG')
     check(Array.isArray(r.windows)&&r.windows.length<=128&&r.windows.every(w=>Array.isArray(w)&&w.length===2&&w.every(stamp)&&w[1]>w[0]&&w[1]-w[0]<86400),'WINDOW')
     const state=s.items[r.id]
     check(state&&['open','closed','unknown'].includes(state.state)&&stamp(state.checkedAt)&&
@@ -50,6 +54,7 @@ export async function validate(bundle:Bundle) {
       check(owner?.present?hash(ref)===hash(tile(k,owner.slot)):ref===null,'UV_OR_OWNER')
     }
   }
+  if(!legacy)check(hash(visibleNews(parseNews(c.news),ids,m.catalogCheckedAt))===hash(c.news),'NEWS_VISIBILITY')
   let total=0
   for(const k of kinds){
     const idx=a.indexes[k],slots=new Set<number>()
@@ -82,7 +87,8 @@ export async function readBundle(read:(name:string)=>Promise<Buffer>,expectedHas
   if(expectedHash)check(hash(manifest)===expectedHash,'STALE_DEPLOYMENT')
   const catalog:Catalog=await json('shops.json'),status:StatusFile=await json('status.json')
   const atlas:Atlas={sheets:manifest.atlases,indexes:await json('layout.json'),pages:new Map()}
-  check(Array.isArray(manifest.atlases)&&manifest.atlases.length<=6,'ATLAS_COUNT')
+  const maxSheets=kinds.reduce((sum,k)=>sum+Math.ceil(caps[k]/perPage[k]),0)
+  check(Array.isArray(manifest.atlases)&&manifest.atlases.length<=maxSheets,'ATLAS_COUNT')
   for(const item of manifest.atlases){
     check(kinds.includes(item.kind)&&Number.isInteger(item.page)&&item.page>=0&&item.page<caps[item.kind]/perPage[item.kind],'PAGE')
     const name=pageName(item.kind,item.page)

@@ -8,18 +8,26 @@ import {guardStore} from '../src/guard.ts'
 import {initial} from '../src/sync.ts'
 
 test('guard reserves before use and rejects stale writers, busy readers and unrelated refs',async()=>{
-  const dir=mkdtempSync(join(tmpdir(),'yoru-guard-test-'))
+  const dir=mkdtempSync(join(tmpdir(),'vrcth-guard-test-'))
   const git=(...args:string[])=>execFileSync('git',args,{cwd:dir,encoding:'utf8',input:'',stdio:'pipe'}).trim()
   try{
     git('init','--quiet','-b','main')
     git('init','--bare','--quiet','origin.git')
     git('remote','add','origin',join(dir,'origin.git'))
-    const ref='refs/heads/yoru-sync-state'
+    const ref='refs/heads/vrcth-sync-state'
     const commit=(msg:string)=>git('-c','user.name=test','-c','user.email=test@example.invalid','commit-tree',git('mktree'),'-m',msg)
-    const seed=commit('Yoru scheduler metadata v1\n\n'+JSON.stringify(initial))
-    git('push','origin',seed+':'+ref)
+    const prior={...initial,lastStart:1700000000,blockedUntil:1700000300,strikes:1,
+      manifestHash:'a'.repeat(64),etag:'W/"old"'}
+    const header='Original scheduler metadata v1'
+    const old=commit(header+'\n\n'+JSON.stringify(prior))
+    git('push','origin',old+':refs/heads/old-sync-state')
+    const {source,target:seed}=guardStore(dir).prepareMigration('old-sync-state',header)
+    assert.equal(old,source)
+    assert.equal(git('ls-remote','--heads','origin',ref),'')
+    git('push','--atomic','--force-with-lease='+ref+':','origin',seed+':'+ref)
+    assert.throws(()=>guardStore(dir).prepareMigration('old-sync-state',header),/GUARD_TARGET_EXISTS/)
     const a=guardStore(dir),b=guardStore(dir)
-    assert.deepEqual(await a.read(),initial)
+    assert.deepEqual(await a.read(),prior)
     await b.read()
     const updated={...initial,lastStart:1700000010}
     await a.save({...updated,busy:true})

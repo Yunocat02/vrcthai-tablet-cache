@@ -1,10 +1,10 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import sharp from 'sharp'
-import {buildAtlas,pageName,tile,keyFor} from '../src/atlas.ts'
+import {buildAtlas,pageName,tile,keyFor,caps,perPage} from '../src/atlas.ts'
 import {normalize} from '../src/catalog.ts'
 import {demoRows,demoTime,demoImage,fixture} from '../src/fixture.ts'
-import {files,readBundle,validate} from '../src/bundle.ts'
+import {files,readBundle,validate,createBundle} from '../src/bundle.ts'
 import {checkImage, publicIp} from '../src/network.ts'
 
 test('IMG-01 Unity bottom-left UVs, padding and page rollover',()=>{
@@ -41,6 +41,37 @@ test('IMG-01 removed owner is blanked permanently and a new owner receives a dif
   assert.equal(rgba[(64*1024+64)*4+3],0)
   assert.equal(rgba[(64*1024+192)*4+3],255)
 })
+test('a shared URL is fetched once and untouched or identical PNGs are reused by reference',async()=>{
+  const src=normalize(demoRows(),demoTime)
+  for(const item of src)item.images.logo=item.images.banner='demo:logo/1'
+  const first=await buildAtlas(src,demoTime,demoImage)
+  const second=await buildAtlas(src,demoTime+300,demoImage,first.atlas)
+  const third=await buildAtlas(src,demoTime+3600,demoImage,second.atlas)
+  assert.deepEqual([first,second,third].map(b=>b.metrics.downloads),[1,0,1])
+  for(const [name,bytes] of first.atlas.pages){
+    assert.equal(second.atlas.pages.get(name),bytes)
+    assert.equal(third.atlas.pages.get(name),bytes)
+  }
+})
+test('over 128 shops use more pages and defer excess requests without losing existing art',async()=>{
+  const row=demoRows()[0]
+  const rows=Array.from({length:130},(_,i)=>({...row,shop_info:{...row.shop_info,
+    shop_id:100+i,shop_logo_url:'logo/'+i,shop_promote_url:'banner/'+i}}))
+  const src=normalize(rows,demoTime)
+  const image=await demoImage('demo:logo/0')
+  const first=await buildAtlas(src,demoTime,async()=>image)
+  assert.equal(first.metrics.downloads,256)
+  assert.equal(first.metrics.deferred,4)
+  assert.equal(first.atlas.sheets.length,8)
+  const prior=src[0].shop.banner
+  const next=await buildAtlas(src,demoTime+300,async()=>image,first.atlas)
+  assert.equal(next.metrics.downloads,4)
+  assert.equal(next.metrics.missing,0)
+  assert.deepEqual(src[0].shop.banner,prior)
+  assert.equal(src[129].shop.banner?.page,4)
+  const data=files(createBundle(src,next.atlas,demoTime+300,demoTime+300))
+  await readBundle(async name=>data.get(name)!)
+})
 test('IMG-01 invalid, missing, over-budget images and hourly conditional validation',async()=>{
   const src=normalize(demoRows().slice(0,2),demoTime)
   src[1].images.banner=''
@@ -68,9 +99,9 @@ test('IMG-01 full atlas degrades to text without recycling protected slots',asyn
   const src=normalize(demoRows().slice(0,1),demoTime)
   const empty=await buildAtlas([],demoTime,demoImage)
   for(const kind of ['logo','banner'] as const){
-    empty.atlas.indexes[kind].next=128
+    empty.atlas.indexes[kind].next=caps[kind]
     const bytes=await sharp({create:{width:1024,height:1024,channels:4,background:'#00000000'}}).png().toBuffer()
-    for(let i=0;i<(kind==='logo'?2:4);i++)empty.atlas.pages.set(pageName(kind,i),bytes)
+    for(let i=0;i<caps[kind]/perPage[kind];i++)empty.atlas.pages.set(pageName(kind,i),bytes)
   }
   const built=await buildAtlas(src,demoTime,demoImage,empty.atlas)
   assert.equal(built.metrics.full,2)

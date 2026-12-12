@@ -1,4 +1,4 @@
-import {appendFile} from 'node:fs/promises'
+import {appendFile,readFile} from 'node:fs/promises'
 import {readBundle,stage} from './bundle.ts'
 import {check} from './catalog.ts'
 import {checkImage,https} from './network.ts'
@@ -13,8 +13,8 @@ export async function sync(){
   const hosts=(e.IMAGE_HOSTS||'').split(',').map(h=>h.trim().toLowerCase()).filter(Boolean)
   check(hosts.length,'IMAGE_HOSTS_REQUIRED')
   const pages='https://yunocat02.github.io/vrcthai-tablet-cache/'
-  let images=0
   const result=await run({
+    news:JSON.parse(await readFile('content/news.json','utf8')),
     now:()=>Math.floor(Date.now()/1000),
     ...guardStore(),
     async restore(expectedHash){
@@ -29,7 +29,6 @@ export async function sync(){
       return {status:response.status,etag:response.etag,data:response.status===200?JSON.parse(response.body.toString('utf8')):null}
     },
     async image(url,modified){
-      check(++images<=256,'IMAGE_BUDGET')
       const source=checkImage(url,hosts)
       await new Promise(resolve=>setTimeout(resolve,450))
       return https(source,{max:6*1024*1024,headers:modified?{'If-Modified-Since':modified}:{}})

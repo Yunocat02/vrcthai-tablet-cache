@@ -27,6 +27,19 @@ function setup(){
   }
   return {deps,state}
 }
+test('news changes update the catalog version and invalid content stops before API calls',async()=>{
+  const {deps,state}=setup()
+  await assert.rejects(run({...deps,news:null}),/NEWS_COUNT/)
+  assert.deepEqual(state.calls,[])
+  await run(deps)
+  const first=state.published!.manifest.catalogVersion
+  state.now+=300
+  const note={id:'a',shopId:'',kind:'news',titleTh:'ข่าว',titleEn:'News',
+    bodyTh:'เวลาเปิดร้าน',bodyEn:'Opening hours',start:0,end:0}
+  await run({...deps,news:[note,{...note,id:'b',shopId:'999'}]})
+  assert.notEqual(state.published!.manifest.catalogVersion,first)
+  assert.deepEqual(state.published!.catalog.news,[note])
+})
 test('NET-01 admission survives fresh runner, 304 reuses only verified live data',async()=>{
   const {deps,state}=setup()
   assert.equal((await run(deps)).ready,true)
