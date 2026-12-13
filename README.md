@@ -57,13 +57,13 @@ The workflow runs on `Yunocat02/vrcthai-tablet-cache` with GitHub Actions select
 
 The `vrcth-sync-state` branch contains a single fileless commit that protects the update window. Preserve it during maintenance. For a migration, pause dispatches, wait for active jobs to finish, run `node src/migrate-guard.ts <branch> "<header>"` locally and verify the original SHA before publishing the code and state together.
 
-If Pages acknowledges a deployment but continues serving the previous snapshot, the next jobs can report `STALE_DEPLOYMENT`. The guard retains one previous manifest checksum only when the layout, image check times and all sheet revisions are unchanged and no images were downloaded. After 15 minutes, a job may resume from that exact predecessor. It validates the complete bundle, discards the newer live-status ETag and honors the existing cooldown. Any other mismatch still stops the refresh.
+Pages can acknowledge a deployment and keep serving an older snapshot, or time out and cancel it. When the served manifest does not match the guard, the next job logs `RESUMING_FROM_SERVED_DEPLOYMENT` and continues from the bundle Pages actually serves, because that is the only snapshot clients can have seen. It validates the complete bundle, discards the newer live-status ETag and honors the existing cooldown. Any other restore error still stops the refresh. The deploy step waits up to 20 minutes for Pages.
 
 | Condition | Operator action |
 | --- | --- |
 | HTTP 429 | Stop the cycle and honor Retry-After. Without a server value, start at 15 minutes and double on recurrence. Allow at least 60 minutes if image checks began. |
 | `GUARD_UNFINISHED` | Verify that the previous job stopped and its cooldown expired before clearing the busy flag. Preserve the image cooldown. |
-| Persistent `STALE_DEPLOYMENT`, `CACHE_MISMATCH`, `SHEET_HASH` | Pause dispatches and verify the last published bundle and slot assignments. Restore a known matching manifest checksum only after checking image ownership, clear the ETag and preserve all cooldowns. |
+| Persistent `CACHE_MISMATCH`, `SHEET_HASH`, or deploys that keep timing out | Pause dispatches and verify the last published bundle and slot assignments. Restore a known matching manifest checksum only after checking image ownership, clear the ETag and preserve all cooldowns. |
 | `CATALOG_SUSPICIOUS_DROP` | Verify the source before adjusting thresholds. An empty catalog or loss of more than half the shops retains the previous version. |
 | `NEWS_*` | Check the upstream schema, publication times and image associations. Inspect the previous news timestamp for `NEWS_UNAVAILABLE`. |
 | `missing`, `deferred`, `full` | Check the image host and format, wait for the next cycle or review slot capacity respectively. |

@@ -43,7 +43,7 @@ jobs:
     if: needs.prepare.outputs.ready == 'true'
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 25
     permissions:
       pages: write
       id-token: write
@@ -53,3 +53,6 @@ jobs:
     steps:
       - id: publish
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+        with:
+          # Pages can sit in deployment_queued/syncing_files for over 10 minutes.
+          timeout: 1200000

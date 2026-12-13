@@ -14,7 +14,9 @@ export type Runner={
   now:()=>number
   read:()=>Promise<Guard>
   save:(guard:Guard)=>Promise<void>
-  restore:(expectedHash:string)=>Promise<Bundle>
+  // With an expected hash, the served manifest must match it (STALE_DEPLOYMENT otherwise).
+  // Without one, return whatever bundle Pages serves, fully validated.
+  restore:(expectedHash?:string)=>Promise<Bundle>
   page:(offset:number)=>Promise<unknown>
   live:(etag:string)=>Promise<Live>
   image:LoadImage
@@ -47,13 +49,14 @@ export async function run(r:Runner){
   if(g.manifestHash){
     try{prev=await r.restore(g.manifestHash)}
     catch(error){
-      // Pages may report success and continue serving the last deployment.
-      // Allow propagation first. Only a fully validated predecessor can recover.
-      if(!(error instanceof Error)||error.message!=='STALE_DEPLOYMENT'||
-        !g.previousHash||r.now()-g.lastStart<840)throw error
-      prev=await r.restore(g.previousHash)
-      g={...g,manifestHash:g.previousHash,previousHash:undefined,etag:''}
-      console.warn('RECHECKING_PREVIOUS_DEPLOYMENT')
+      // Pages may report success and keep serving an older deployment, or time out and
+      // cancel the deployment. Clients only ever see what Pages serves, so continue from
+      // that bundle after full validation instead of waiting for a snapshot that was never
+      // published. Any other restore error still stops the refresh.
+      if(!(error instanceof Error)||error.message!=='STALE_DEPLOYMENT')throw error
+      prev=await r.restore()
+      g={...g,manifestHash:hash(prev.manifest),previousHash:undefined,etag:''}
+      console.warn('RESUMING_FROM_SERVED_DEPLOYMENT')
     }
   }
   check(!g.manifestHash||prev,'MISSING_PUBLISHED_CACHE')

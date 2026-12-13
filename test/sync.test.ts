@@ -28,49 +28,56 @@ function setup(){
   }
   return {deps,state}
 }
-test('Pages can recover the exact previous deployment after propagation without reusing an ETag',async()=>{
+// Pages serves `served`. With an expected hash it must match, like readBundle.
+const servedBy=(served:()=>Bundle)=>async(expected?:string)=>{
+  const bundle=served()
+  if(expected&&expected!==hash(bundle.manifest))throw new Error('STALE_DEPLOYMENT')
+  return bundle
+}
+test('a stale deployment resumes from the validated bundle Pages serves without reusing an ETag',async()=>{
   const {deps,state}=setup()
   await run(deps)
   const prior=state.published!
   state.now+=300
   await run(deps)
-  assert.equal(state.guard.previousHash,hash(prior.manifest))
+  // Pages acknowledged the second deployment but keeps serving the first one.
+  assert.notEqual(state.guard.manifestHash,hash(prior.manifest))
   const guard=state.guard
   state.calls=[]
-  deps.restore=async expected=>{
-    if(expected!==hash(prior.manifest))throw new Error('STALE_DEPLOYMENT')
-    return prior
-  }
-  state.now+=839
-  await assert.rejects(run(deps),/STALE_DEPLOYMENT/)
-  state.now++
+  deps.restore=servedBy(()=>prior)
+  state.now+=300
+  // Other restore failures still stop before any upstream request.
   await assert.rejects(run({...deps,restore:async()=>{throw new Error('SHEET_HASH')}}),/SHEET_HASH/)
-  await assert.rejects(run({...deps,restore:async()=>{throw new Error('STALE_DEPLOYMENT')}}),/STALE_DEPLOYMENT/)
   await assert.rejects(run({...deps,restore:async h=>{
-    if(h!==guard.previousHash)throw new Error('STALE_DEPLOYMENT')
-    return state.published!
-  }}),/CACHE_MISMATCH/)
+    if(h)throw new Error('STALE_DEPLOYMENT')
+    throw new Error('SHEET_HASH')
+  }}),/SHEET_HASH/)
   assert.deepEqual(state.guard,guard)
   assert.deepEqual(state.calls,[])
+  // Cooldowns are still honored.
   state.guard={...guard,blockedUntil:state.now+60}
   assert.equal((await run(deps)).ready,false)
   state.now+=60
   let seen='unused'
-  await run({...deps,live:async tag=>{seen=tag;return deps.live(tag)}})
+  const out=await run({...deps,live:async tag=>{seen=tag;return deps.live(tag)}})
+  assert.equal(out.ready,true)
   assert.equal(seen,'')
   assert.deepEqual(state.calls,['shops','live'])
   assert.equal(state.guard.manifestHash,hash(state.published!.manifest))
-  assert.equal(state.guard.previousHash,hash(prior.manifest))
+  assert.equal(state.guard.busy,false)
 })
-test('Pages cannot restore a predecessor after atlas changes',async()=>{
+test('a stale deployment resumes from the served bundle even after atlas changes',async()=>{
   const {deps,state}=setup()
   await run(deps)
+  const prior=state.published!
   state.now+=300
   await run({...deps,page:async()=>demoRows().slice(0,2),image:demoImage})
   assert.ok(state.published!.atlas.pages.size>0)
   assert.equal(state.guard.previousHash,undefined)
   state.now+=7200
-  await assert.rejects(run({...deps,restore:async()=>{throw new Error('STALE_DEPLOYMENT')}}),/STALE_DEPLOYMENT/)
+  const out=await run({...deps,restore:servedBy(()=>prior),page:async()=>demoRows().slice(0,2),image:demoImage})
+  assert.equal(out.ready,true)
+  assert.equal(state.guard.manifestHash,hash(state.published!.manifest))
 })
 test('news shares the global clock and keeps the previous verified feed on optional failure',async()=>{
   const {deps,state}=setup()
