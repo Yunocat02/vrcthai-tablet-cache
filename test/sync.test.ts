@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {RateLimit} from '../src/atlas.ts'
-import {demoTime,demoRows} from '../src/fixture.ts'
+import {demoTime,demoRows,demoImage} from '../src/fixture.ts'
 import {type Bundle} from '../src/bundle.ts'
 import {run,type Runner,initial, timeToRetry} from '../src/sync.ts'
 
@@ -27,18 +27,26 @@ function setup(){
   }
   return {deps,state}
 }
-test('news changes update the catalog version and invalid content stops before API calls',async()=>{
+test('news shares the global clock and keeps the previous verified feed on optional failure',async()=>{
   const {deps,state}=setup()
-  await assert.rejects(run({...deps,news:null}),/NEWS_COUNT/)
-  assert.deepEqual(state.calls,[])
-  await run(deps)
-  const first=state.published!.manifest.catalogVersion
+  const note={id:'a',shop_id:'100',category:'announcement',title_th:'ข่าว',title:'News',
+    description_th:'เวลาเปิดร้าน',description:'Opening hours',date:demoTime,image_url:'demo:banner/1'}
+  await run({...deps,news:async()=>[note,{...note,id:'b',date:demoTime+600}],image:demoImage})
+  const first=state.published!
+  assert.equal(first.catalog.news?.length,1)
+  assert.equal(first.catalog.news![0].image?.page,0)
+  assert.equal(first.manifest.newsCheckedAt,demoTime)
   state.now+=300
-  const note={id:'a',shopId:'',kind:'news',titleTh:'ข่าว',titleEn:'News',
-    bodyTh:'เวลาเปิดร้าน',bodyEn:'Opening hours',start:0,end:0}
-  await run({...deps,news:[note,{...note,id:'b',shopId:'999'}]})
-  assert.notEqual(state.published!.manifest.catalogVersion,first)
-  assert.deepEqual(state.published!.catalog.news,[note])
+  await run({...deps,news:async()=>null})
+  assert.deepEqual(state.published!.catalog,first.catalog)
+  assert.equal(state.published!.manifest.newsCheckedAt,demoTime)
+  state.now+=300
+  await run({...deps,news:async()=>[{...note,title:'Updated'}]})
+  assert.notEqual(state.published!.catalog.catalogVersion,first.catalog.catalogVersion)
+  assert.equal(state.published!.manifest.newsCheckedAt,state.now)
+  state.now+=300
+  await assert.rejects(run({...deps,news:async()=>{throw new RateLimit('855')}}),/RATE_LIMIT/)
+  assert.equal(state.guard.blockedUntil,state.now+855)
 })
 test('NET-01 admission survives fresh runner, 304 reuses only verified live data',async()=>{
   const {deps,state}=setup()

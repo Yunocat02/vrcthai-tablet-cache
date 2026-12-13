@@ -14,6 +14,7 @@ export type Status = {
 export type News = {
   id:string, shopId:string, kind:'news'|'event', titleTh:string, titleEn:string,
   bodyTh:string, bodyEn:string, start:number, end:number
+  publishedAt?:number,isPinned?:boolean,image?:Tile|null,category?:string,shopName?:string
 }
 export type Catalog = {schemaVersion:1, catalogVersion:string, shops:Shop[], news?:News[]}
 export type StatusFile = {schemaVersion:1,catalogVersion:string,statusVersion:string,items:Record<string,Status>}
@@ -34,7 +35,7 @@ export function clean(v:unknown, limit:number) {
   return v.normalize('NFC').replace(/<[^<>]*>/gu,'').replace(/[<>\p{Cc}\p{Cf}]/gu,' ')
     .replace(/\s+/g,' ').trim().slice(0,limit).toWellFormed()
 }
-function safeText(v:unknown,limit:number) {
+export function safeText(v:unknown,limit:number) {
   // Shop copy must stay display-only. Exclude URLs, emails, handles and platform identifiers.
   const t=clean(v,limit*4)
   return clean(t.replace(/(?:https?:\/\/|www\.|discord\.gg\/|(?:usr|grp|wrld)_[\w-]+|\S*@)\S*/gi,''),limit)
@@ -142,7 +143,7 @@ export function normalize(rows:unknown[], now:number, previousCount=0){
   return [...byId.values()].sort((a,b)=>a.shop.id.localeCompare(b.shop.id,'en'))
 }
 
-// Local editorial copy only. Reject malformed entries before any upstream request.
+// Older published entries have nine fields. Validate both shapes before restoring.
 export function parseNews(input:unknown):News[]{
   check(Array.isArray(input)&&input.length<=50,'NEWS_COUNT')
   const used=new Set<string>()
@@ -156,7 +157,7 @@ export function parseNews(input:unknown):News[]{
     return value
   }
   return input.map((r:unknown)=>{
-    check(dict(r)&&Object.keys(r).length===9,'NEWS_SHAPE')
+    check(dict(r)&&[9,14].includes(Object.keys(r).length),'NEWS_SHAPE')
     const {id,shopId,kind}=r
     check(typeof id==='string'&&/^[a-z0-9_-]{1,64}$/.test(id)&&!used.has(id),'NEWS_ID')
     used.add(id)
@@ -164,8 +165,18 @@ export function parseNews(input:unknown):News[]{
     check(kind==='news'||kind==='event','NEWS_KIND')
     const start=time(r.start),end=time(r.end)
     check((!end||end>start)&&(kind==='news'||start>0&&end>0),'NEWS_RANGE')
-    return {id,shopId,kind,titleTh:text(r.titleTh,96),titleEn:text(r.titleEn,96),
+    const entry:News={id,shopId,kind,titleTh:text(r.titleTh,96),titleEn:text(r.titleEn,96),
       bodyTh:text(r.bodyTh,360),bodyEn:text(r.bodyEn,360),start,end}
+    if(Object.keys(r).length===14){
+      check(typeof r.isPinned==='boolean'&&(r.image===null||dict(r.image)),'NEWS_META')
+      entry.publishedAt=time(r.publishedAt)
+      entry.isPinned=r.isPinned
+      entry.image=r.image as Tile|null
+      check(typeof r.category==='string'&&['announcement','collab','promotion','event','news'].includes(r.category),'NEWS_CATEGORY')
+      entry.category=r.category
+      entry.shopName=r.shopName===''?'':text(r.shopName,96)
+    }
+    return entry
   })
 }
 export function visibleNews(news:News[],ids:Set<string>,now:number){
@@ -182,8 +193,8 @@ export function newsFor(sources:Source[],entries:News[],now:number){
     for(const [start,end] of once){
       const id='once-'+shop.id+'-'+start+'-'+end
       if(end<=now||news.some(n=>n.id===id||n.kind==='event'&&n.shopId===shop.id&&n.start===start))continue
-      specials.push({id,shopId:shop.id,kind:'event',start,end,
-        titleTh:title,titleEn:title,bodyTh:'รอบเปิดพิเศษตามตารางร้าน',bodyEn:'One-time opening on the shop schedule.'})
+      specials.push({id,shopId:shop.id,kind:'event',
+        titleTh:title,titleEn:title,bodyTh:'รอบเปิดพิเศษตามตารางร้าน',bodyEn:'One-time opening on the shop schedule.',start,end})
     }
   }
   return news.concat(specials.sort((a,b)=>a.start-b.start||a.end-b.end)).slice(0,50)

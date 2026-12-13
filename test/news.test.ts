@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {readFile} from 'node:fs/promises'
+import {normalizeNews} from '../src/news.ts'
 import {hash,normalize,parseNews,visibleNews,newsFor} from '../src/catalog.ts'
 import {demoRows,demoTime,fixture} from '../src/fixture.ts'
 import {files,readBundle} from '../src/bundle.ts'
@@ -37,8 +37,7 @@ test('dated active ONCE schedules become events with shop IDs for 18+ warnings',
   assert.equal(newsFor(sources,[],result[2].end).length,0)
   assert.equal(newsFor(sources,Array(50).fill(note),demoTime).length,50)
 })
-test('editorial content is validated and linked to active shops only',async()=>{
-  parseNews(JSON.parse(await readFile('content/news.json','utf8')))
+test('older published news validates and links to active shops only',()=>{
   const list=parseNews([note,event,{...note,id:'later',start:demoTime+60}])
   const ids=new Set(['100'])
   assert.deepEqual(visibleNews(list,ids,demoTime),[note,event])
@@ -63,4 +62,35 @@ test('restore a published v1 feed from before news and age labels without resett
   const data=files(bundle)
   const restored=await readBundle(async name=>data.get(name)!,hash(manifest))
   assert.deepEqual(restored.atlas.indexes,bundle.atlas.indexes)
+})
+
+test('aggregate feed prefers pinned and recent news, removes stale events and private metadata',()=>{
+  const article={id:'sp_19',shop_id:100,title:'Hello',title_th:'สวัสดี',description:'<p>Visit</p> https://example.com/ @handle usr_123',
+    category:'announcement',date:new Date(demoTime*1000).toISOString(),is_pinned:false,image_url:'demo:banner/4'}
+  const event={...article,id:'special_42',category:'event',created_at:demoTime-12,date:demoTime+60,end_date:demoTime+120}
+  const raw=[article,{...article,id:'older',date:(demoTime-100)*1000,is_pinned:true,shop_id:null},event,
+    {...article,id:'bad-date',date:'2026-11-31T01:00:00Z'},
+    {...event,id:'past',date:demoTime-120,end_date:demoTime-50},{...article,date:demoTime-100,title:'old'}]
+  const feed=normalizeNews(raw,new Set(['100']),demoTime)
+  assert.deepEqual(parseNews(feed.items),feed.items)
+  assert.equal(feed.items.length,3)
+  assert.equal(feed.items[0].isPinned,true)
+  assert.equal(feed.items[0].shopId,'')
+  assert.equal(feed.items[1].publishedAt,demoTime)
+  assert.equal(feed.items[1].titleEn,'Hello')
+  assert.equal(feed.items[1].bodyTh,'Visit')
+  assert.equal(feed.items[1].start,0)
+  assert.equal(feed.items[2].kind,'event')
+  assert.equal(feed.items[2].start,demoTime+60)
+  assert.doesNotMatch(JSON.stringify(feed.items),/usr_|@|https:|demo:|sp_19/)
+  assert.throws(()=>normalizeNews([{id:'foo'}],new Set(),demoTime),/NEWS_SHAPE/)
+})
+
+test('publications without usable schedules remain dated articles and never invent hours or shop links',()=>{
+  const note={id:'group',date:demoTime,category:'event',end_date:null,shop_id:'950',shop_name:'Public group',title:'Meet up'}
+  const other={...note,id:'other',category:'collab',date:demoTime-10}
+  const feed=normalizeNews([note,other],new Set(['100']),demoTime)
+  assert.deepEqual(parseNews(feed.items),feed.items)
+  assert.deepEqual(feed.items.map(n=>[n.kind,n.category,n.start,n.end,n.shopId,n.shopName]),[
+    ['news','event',0,0,'','Public group'],['news','collab',0,0,'','Public group']])
 })

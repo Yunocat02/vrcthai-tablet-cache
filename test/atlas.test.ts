@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import sharp from 'sharp'
 import {buildAtlas,pageName,tile,keyFor,caps,perPage} from '../src/atlas.ts'
 import {normalize} from '../src/catalog.ts'
+import {normalizeNews} from '../src/news.ts'
 import {demoRows,demoTime,demoImage,fixture} from '../src/fixture.ts'
 import {files,readBundle,validate,createBundle} from '../src/bundle.ts'
 import {checkImage, publicIp} from '../src/network.ts'
@@ -123,4 +124,48 @@ test('Network policy blocks non-public addresses and non-allowlisted origins',()
   const hosts=['media.example.org']
   assert.equal(checkImage('https://media.example.org/logo.png',hosts).hostname,hosts[0])
   for(const url of ['http://media.example.org/x','https://media.example.org:8443/x','https://fake-media.example.org/x','https://me@media.example.org/x','https://127.0.0.1/x'])assert.throws(()=>checkImage(url,hosts))
+})
+
+test('news shares an image request with a shop and rotates through two fixed banks',async()=>{
+  const news=(id:string)=>normalizeNews([{id:'kept',image_url:'demo:banner/0',title:'Latest',date:demoTime},
+    {id,image_url:'demo:banner/'+id,title:'Event',date:demoTime}],new Set(),demoTime)
+  const src=normalize(demoRows().slice(0,1),demoTime)
+  const feed=news('1')
+  const first=await buildAtlas(src,demoTime,demoImage,undefined,feed)
+  assert.equal(first.metrics.downloads,3)
+  assert.equal(feed.items[0].image?.page,0)
+  const update=news('2')
+  const second=await buildAtlas(src,demoTime+300,demoImage,first.atlas,update)
+  assert.equal(second.metrics.downloads,1)
+  assert.equal(update.items[1].image?.page,1)
+  const data=files(createBundle(src,second.atlas,demoTime+300,demoTime+300,update.items,demoTime+300))
+  const restored=await readBundle(async n=>data.get(n)!)
+  const cooldown=news('3')
+  const early=await buildAtlas(src,demoTime+600,demoImage,restored.atlas,cooldown)
+  assert.equal(early.metrics.downloads,0)
+  assert.equal(cooldown.items.find(v=>v.titleTh==='Event')?.image,null)
+  assert.equal(cooldown.items.find(v=>v.titleTh==='Latest')?.image?.page,1)
+  const next=await buildAtlas(src,demoTime+1500,demoImage,early.atlas,cooldown)
+  assert.equal(next.metrics.downloads,1)
+  assert.equal(cooldown.items.find(v=>v.titleTh==='Event')?.image?.page,0)
+  data.set('atlas/news-01.png',Buffer.alloc(3))
+  await assert.rejects(readBundle(async n=>data.get(n)!),/NEWS_SHEET_HASH/)
+})
+test('banner cover fills the frame and upgrades an old padded tile without downloading',async()=>{
+  const src=normalize(demoRows().slice(0,1),demoTime)
+  const first=await buildAtlas(src,demoTime,()=>demoImage('demo:logo/1'))
+  const path=pageName('banner',0)
+  async function checkCorner(bytes:Buffer){
+    const data=await sharp(bytes).raw().toBuffer()
+    assert.equal(data[(1024*3+3)*4+3],255)
+  }
+  await checkCorner(first.atlas.pages.get(path)!)
+  delete first.atlas.indexes.banner.entries[keyFor('100')].cover
+  const padded=await sharp({create:{width:1024,height:1024,channels:4,background:'#00000000'}})
+    .composite([{input:{create:{width:124,height:124,channels:4,background:'#234567ff'}},left:66,top:2}]).png().toBuffer()
+  first.atlas.pages.set(path,padded)
+  const migrated=await buildAtlas(src,demoTime+300,demoImage,first.atlas)
+  await checkCorner(migrated.atlas.pages.get(path)!)
+  assert.equal(migrated.metrics.downloads,0)
+  assert.equal(migrated.atlas.indexes.banner.entries[keyFor('100')].cover,'preview')
 })

@@ -1,4 +1,4 @@
-import {appendFile,readFile} from 'node:fs/promises'
+import {appendFile} from 'node:fs/promises'
 import {readBundle,stage} from './bundle.ts'
 import {check} from './catalog.ts'
 import {checkImage,https} from './network.ts'
@@ -13,10 +13,21 @@ export async function sync(){
   const hosts=(e.IMAGE_HOSTS||'').split(',').map(h=>h.trim().toLowerCase()).filter(Boolean)
   check(hosts.length,'IMAGE_HOSTS_REQUIRED')
   const pages='https://yunocat02.github.io/vrcthai-tablet-cache/'
+  const guard=guardStore()
+  const saved=await guard.read()
+  const wait=(saved.lastStart+300)*1000-Date.now()
+  // Small differences in runner start time should not waste the whole interval.
+  // Never sleep through a rate limit. run() re-reads the lock before any API call.
+  if(!saved.busy&&saved.blockedUntil*1000<=Date.now()&&wait>0&&wait<=45_000)
+    await new Promise(resolve=>setTimeout(resolve,wait+100))
   const result=await run({
-    news:JSON.parse(await readFile('content/news.json','utf8')),
+    async news(){
+      const response=await https(new URL('https://api.vrcthai.com/vrchat/news'))
+      check(response.status===200,'NEWS_HTTP')
+      return JSON.parse(response.body.toString('utf8'))
+    },
     now:()=>Math.floor(Date.now()/1000),
-    ...guardStore(),
+    ...guard,
     async restore(expectedHash){
       return readBundle(async name=>(await https(new URL(name,pages),{max:8*1024*1024})).body,expectedHash)
     },

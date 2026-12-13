@@ -1,17 +1,18 @@
 import sharp from 'sharp'
-import {check,hash,kinds,type Kind,type Source,type Tile} from './catalog.ts'
+import {check,hash,kinds,type Kind,type News,type Source,type Tile} from './catalog.ts'
 
 const size=1024, margin=2
 export const caps={logo:512,banner:512}
 export const perPage={logo:64,banner:32}
-export type Sheet={kind:Kind,page:number,layoutVersion:string,revision:string}
-export type Entry={slot:number,urlHash:string,checkedAt:number,present:boolean,modified?:string}
+export type Sheet={kind:Kind|'news',page:number,layoutVersion:string,revision:string}
+export type Entry={slot:number,urlHash:string,checkedAt:number,present:boolean,modified?:string,cover?:'preview'|'original'}
 export type Index={next:number, entries:Record<string, Entry>}
-export type Atlas={pages:Map<string,Buffer>, sheets:Sheet[], indexes:Record<Kind,Index>}
+type NewsIndex=Index&{bank:number,reuseAt:number}
+export type Atlas={pages:Map<string,Buffer>, sheets:Sheet[], indexes:Record<Kind,Index>&{news?:NewsIndex}}
 export type ImageReply={status:number,body:Buffer,modified?:string}
 export type LoadImage=(url:string,modified?:string)=>Promise<ImageReply>
 export const keyFor=(id:string)=>hash(id)
-export const pageName=(kind:Kind,n:number)=>'atlas/'+kind+'-'+String(n).padStart(2,'0')+'.png'
+export const pageName=(kind:Kind|'news',n:number)=>'atlas/'+kind+'-'+String(n).padStart(2,'0')+'.png'
 export class RateLimit extends Error{
   retryAfter?:string
   constructor(retryAfter?:string){super('RATE_LIMIT');this.retryAfter=retryAfter}
@@ -32,13 +33,15 @@ async function decode(bytes:Buffer, kind:Kind){
   const meta=await src.metadata()
   check(['jpeg','png','webp'].includes(meta.format)&&(meta.pages??1)===1,'IMAGE_FORMAT')
   const {width,height}=rect(kind,0)
-  return src.autoOrient().resize(width-2*margin,height-2*margin,{fit:'contain',background:'#00000000'})
+  return src.autoOrient().resize(width-2*margin,height-2*margin,{fit:kind==='banner'?'cover':'contain',background:'#00000000'})
     .extend({top:margin,left:margin,bottom:margin,right:margin,extendWith:'copy'})
     .toColourspace('srgb').ensureAlpha().raw().toBuffer()
 }
 const raw={width:size,height:size,channels:4 as const}
 const requestBudget=256
-type Update={kind:Kind,entry:Entry}
+type Update={kind:Kind,entry:Entry,news?:boolean}
+export type NewsArt={items:News[],urls:Map<string,string>,stale?:boolean}
+export const newsTile=(slot:number,bank:number):Tile=>({...tile('banner',slot),page:bank})
 type Task={url:string,urlHash:string,due:number,updates:Update[]}
 type Pixels=Map<number,Buffer|null>
 
@@ -69,7 +72,7 @@ async function render(kind:Kind,page:number,changes:Pixels,prior?:Buffer){
   return sharp(pixels,{raw}).png({compressionLevel:9,adaptiveFiltering:true}).toBuffer()
 }
 
-export async function buildAtlas(sources:Source[],now:number,load:LoadImage,previous?:Atlas){
+export async function buildAtlas(sources:Source[],now:number,load:LoadImage,previous?:Atlas,news?:NewsArt){
   const result:Atlas={sheets:[],pages:new Map(),indexes:{logo:{next:0,entries:{}},banner:{next:0,entries:{}}}}
   const pending=new Map<string,Task>()
   const changes:Record<Kind,Pixels>={logo:new Map(),banner:new Map()}
@@ -102,10 +105,59 @@ export async function buildAtlas(sources:Source[],now:number,load:LoadImage,prev
     }
   }
 
+  // Keep an active news page and rotate only when publication IDs or URLs change.
+  // Readers may still have the retired URL cached. Delay the next swap by 20 min.
+  const newsUpdates:Pixels=new Map()
+  const priorNews=previous?.indexes.news
+  let previousSheet:Buffer|undefined
+  if(news){
+    const eligible=news.items.filter(item=>news.urls.has(item.id)||news.stale&&
+      priorNews?.entries[keyFor(item.id)]).slice(0,perPage.banner)
+    const adding=eligible.some(item=>{
+      const entry=priorNews?.entries[keyFor(item.id)]
+      return !entry || !news.stale&&entry.urlHash!==hash(news.urls.get(item.id)!)
+    })
+    const rotate=!!priorNews&&adding&&now>=priorNews.reuseAt
+    const bank=rotate?1-priorNews!.bank:(priorNews?.bank??0)
+    const index:NewsIndex={bank,reuseAt:rotate?now+1200:(priorNews?.reuseAt??0),next:0,entries:{}}
+    if(priorNews?.next){
+      previousSheet=previous!.pages.get(pageName('news',priorNews.bank))
+      check(previousSheet,'MISSING_NEWS_PAGE')
+    }
+    const retained=new Set<number>()
+    for(const item of eligible){
+      const key=keyFor(item.id),old=priorNews?.entries[key]
+      if(!old||!news.stale&&old.urlHash!==hash(news.urls.get(item.id)!))continue
+      index.entries[key]={...old}
+      retained.add(old.slot)
+    }
+    for(const old of Object.values(priorNews?.entries??{}))
+      if(!retained.has(old.slot)&&old.present)newsUpdates.set(old.slot,null)
+    for(const item of eligible){
+      const key=keyFor(item.id),url=news.urls.get(item.id)
+      let entry=index.entries[key]
+      if(!entry){
+        if(!url||priorNews&&!rotate)continue
+        let slot=0
+        while(retained.has(slot))slot++
+        retained.add(slot)
+        entry=index.entries[key]={slot,urlHash:hash(url),checkedAt:now,present:false}
+      }else if(now-entry.checkedAt<3600)continue
+      if(!url)continue
+      const urlHash=hash(url),due=entry.checkedAt===now?0:entry.checkedAt
+      const task=pending.get(urlHash)??{url,urlHash,due,updates:[]}
+      task.due=Math.min(task.due,due)
+      task.updates.push({kind:'banner',entry,news:true})
+      pending.set(urlHash,task)
+    }
+    if(retained.size)index.next=Math.max(...retained)+1
+    if(priorNews||index.next)result.indexes.news=index
+  }
   // Request each changed URL once, even when shared by multiple shops or image kinds.
   for(const {url,urlHash,updates} of [...pending.values()].sort((a,b)=>a.due-b.due).slice(0,requestBudget)){
     const validator=updates[0].entry.modified
-    const conditional=updates.every(({entry})=>entry.present&&entry.modified===validator)?validator:undefined
+    const conditional=updates.every(({kind,entry})=>entry.present&&entry.modified===validator&&
+      (kind!=='banner'||entry.cover==='original'))?validator:undefined
     const decoded=new Map<Kind,Buffer>()
     let modified:string|undefined,unchanged=false
     try{
@@ -126,13 +178,14 @@ export async function buildAtlas(sources:Source[],now:number,load:LoadImage,prev
       if(error instanceof RateLimit)throw error
       decoded.clear()
     }
-    for(const {kind,entry} of updates){
+    for(const {kind,entry,news:isNews} of updates){
       entry.checkedAt=now
       if(unchanged)continue
       const image=decoded.get(kind)
-      if(entry.present||image)changes[kind].set(entry.slot,image??null)
+      if(entry.present||image)(isNews?newsUpdates:changes[kind]).set(entry.slot,image??null)
       entry.urlHash=urlHash
       entry.present=!!image
+      if(image&&kind==='banner')entry.cover='original'
       if(image&&modified)entry.modified=modified
       else delete entry.modified
     }
@@ -148,10 +201,38 @@ export async function buildAtlas(sources:Source[],now:number,load:LoadImage,prev
       const name=pageName(kind,page)
       const prior=previous?.pages.get(name)
       check(prior||page*perPage[kind]>=(previous?.indexes[kind].next??0),'IMAGE_CACHE_INCOMPLETE')
+      if(kind==='banner'&&prior)await upgradeBanners(index,page,prior,changes[kind])
       const bytes=await render(kind,page,changes[kind],prior)
       result.pages.set(name,bytes)
       result.sheets.push({kind,page,layoutVersion:'fixed-v1',revision:hash(bytes)})
     }
   }
+  const idx=result.indexes.news
+  if(news){
+    for(const item of news.items){
+      const entry=idx?.entries[keyFor(item.id)]
+      if(item.image!==undefined)item.image=idx&&entry?.present?newsTile(entry.slot,idx.bank):null
+    }
+    if(idx?.next){
+      const bytes=await render('banner',0,newsUpdates,previousSheet)
+      result.pages.set(pageName('news',idx.bank),bytes)
+      result.sheets.push({kind:'news',page:idx.bank,layoutVersion:'fixed-v1',revision:hash(bytes)})
+    }
+  }
   return {atlas:result,metrics:{missing,full,downloads,deferred:pending.size-downloads}}
+}
+
+// Convert existing padded tiles locally, then request original pixels at the next hourly check.
+async function upgradeBanners(index:Index,page:number,prior:Buffer,changes:Pixels){
+  const legacy=Object.values(index.entries).filter(e=>e.present&&!e.cover&&Math.floor(e.slot/32)===page)
+  if(!legacy.length)return
+  const pixels=await sharp(prior).ensureAlpha().raw().toBuffer()
+  for(const entry of legacy){
+    const {left,top,width,height}=rect('banner',entry.slot)
+    const tile=await sharp(pixels,{raw}).extract({left:left+margin,top:top+margin,
+      width:width-2*margin,height:height-2*margin}).png().toBuffer()
+    const cropped=await sharp(tile).trim({background:'#00000000',threshold:1}).png().toBuffer()
+    changes.set(entry.slot,await decode(cropped,'banner'))
+    entry.cover='preview'
+  }
 }

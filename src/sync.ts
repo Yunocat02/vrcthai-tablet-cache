@@ -1,5 +1,6 @@
-import {buildAtlas, RateLimit, type LoadImage} from './atlas.ts'
-import {check,hash,mergeLive,normalize,paginate,parseNews,reuseLive} from './catalog.ts'
+import {buildAtlas, RateLimit, type NewsArt,type LoadImage} from './atlas.ts'
+import {check,hash,mergeLive,normalize,paginate,visibleNews,reuseLive} from './catalog.ts'
+import {normalizeNews} from './news.ts'
 import {createBundle,validate,type Bundle} from './bundle.ts'
 
 export type Guard={
@@ -8,7 +9,7 @@ export type Guard={
 export const initial:Guard={lastStart:0,blockedUntil:0,strikes:0,busy:false,manifestHash:'',etag:''}
 export type Live={status:number,data?:unknown,etag?:string}
 export type Runner={
-  news?:unknown
+  news?:()=>Promise<unknown>
   now:()=>number
   read:()=>Promise<Guard>
   save:(guard:Guard)=>Promise<void>
@@ -37,7 +38,6 @@ export function canStart(g:Guard,now:number){
   return now>=Math.max(g.lastStart+300,g.blockedUntil)
 }
 export async function run(r:Runner){
-  const news=parseNews(r.news===undefined?[]:r.news)
   const g=await r.read()
   if(!canStart(g,r.now()))return {ready:false}
   const prev=g.manifestHash?await r.restore(g.manifestHash):undefined
@@ -70,10 +70,24 @@ export async function run(r:Runner){
       // Complete fresh catalog flags are still usable if the optional live feed fails.
       console.warn('LIVE_UNAVAILABLE_USING_CATALOG')
     }
+    let news:NewsArt={items:[],urls:new Map()},newsCheckedAt=0
+    if(r.news){
+      const ids=new Set(src.map(row=>row.shop.id))
+      try{
+        news=normalizeNews(await r.news(),ids,checked)
+        newsCheckedAt=r.now()
+      }catch(error){
+        if(error instanceof RateLimit)throw error
+        console.warn('NEWS_UNAVAILABLE')
+        const old=prev?.catalog.news?.filter(n=>n.id.startsWith('vrc-'))??[]
+        news={items:visibleNews(old,ids,checked).map(n=>({...n})),urls:new Map(),stale:true}
+        newsCheckedAt=prev?.manifest.newsCheckedAt??0
+      }
+    }
     startedImages=true
-    const built=await buildAtlas(src,r.now(),r.image,prev?.atlas)
+    const built=await buildAtlas(src,r.now(),r.image,prev?.atlas,news)
     metrics=built.metrics
-    result=createBundle(src,built.atlas,checked,statusCheckedAt,news)
+    result=createBundle(src,built.atlas,checked,statusCheckedAt,news.items,newsCheckedAt)
     await validate(result)
     await r.stage(result)
   }catch(error){
@@ -89,5 +103,5 @@ export async function run(r:Runner){
   // If deployment fails after this point, verify the published manifest during recovery.
   // A stale CDN or an aborted deployment must never reset the slot allocator.
   await r.save({...reservation,busy:false,strikes:0,blockedUntil:0,etag,manifestHash:hash(result.manifest)})
-  return {ready:true,shops:result.catalog.shops.length,...metrics}
+  return {ready:true,shops:result.catalog.shops.length,news:result.catalog.news?.length,...metrics}
 }

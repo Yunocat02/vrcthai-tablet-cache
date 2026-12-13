@@ -2,21 +2,21 @@ import { mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from 'node
 import { join, dirname } from 'node:path'
 import sharp from 'sharp'
 import {check,hash,idOf,kinds,newsFor,parseNews,visibleNews,type Catalog,type News,type Source,type StatusFile} from './catalog.ts'
-import {keyFor,tile,pageName,perPage,caps,type Atlas,type Sheet} from './atlas.ts'
+import {keyFor,tile,newsTile,pageName,perPage,caps,type Atlas,type Sheet} from './atlas.ts'
 
 export type Manifest={
   schemaVersion:1,catalogVersion:string,statusVersion:string,catalogCheckedAt:number,
-  statusCheckedAt:number,atlases:Sheet[],layoutHash:string
+  statusCheckedAt:number,newsCheckedAt?:number,atlases:Sheet[],layoutHash:string
 }
 export type Bundle={manifest:Manifest,catalog:Catalog,status:StatusFile,atlas:Atlas}
 
-export function createBundle(sources:Source[],atlas:Atlas,catalogCheckedAt:number,statusCheckedAt:number,entries:News[]=[]):Bundle {
+export function createBundle(sources:Source[],atlas:Atlas,catalogCheckedAt:number,statusCheckedAt:number,entries:News[]=[],newsCheckedAt=0):Bundle {
   const shops=sources.map(src=>src.shop)
   const news=newsFor(sources,entries,catalogCheckedAt)
   const items=Object.fromEntries(sources.map(src=>[src.shop.id,src.status]))
   const catalogVersion=hash({shops,news}),statusVersion=hash({catalogVersion,items})
   return {
-    manifest:{schemaVersion:1,catalogVersion,statusVersion,catalogCheckedAt,statusCheckedAt,
+    manifest:{schemaVersion:1,catalogVersion,statusVersion,catalogCheckedAt,statusCheckedAt,newsCheckedAt,
       atlases:atlas.sheets,layoutHash:hash(atlas.indexes)},
     catalog:{schemaVersion:1,catalogVersion,shops,news},
     status:{schemaVersion:1,catalogVersion,statusVersion,items},
@@ -29,6 +29,7 @@ export async function validate(bundle:Bundle) {
   const {manifest:m,catalog:c,status:s,atlas:a}=bundle
   check([m,c,s].every(f=>f.schemaVersion===1),'SCHEMA')
   check(stamp(m.catalogCheckedAt)&&stamp(m.statusCheckedAt),'TIMESTAMP')
+  check(m.newsCheckedAt===undefined||m.newsCheckedAt===0||stamp(m.newsCheckedAt),'NEWS_TIMESTAMP')
   check([m,c,s].every(doc=>JSON.stringify(doc).length<=2_000_000),'CLIENT_JSON_LIMIT')
   // Restore the previous v1 feed once, preserving every reserved UV and timer.
   const legacy=c.news===undefined
@@ -72,6 +73,28 @@ export async function validate(bundle:Bundle) {
       check(meta.width===1024&&meta.height===1024&&meta.format==='png'&&meta.channels===4,'SHEET_FORMAT')
     }
   }
+  const news=a.indexes.news
+  if(news){
+    check((news.bank===0||news.bank===1)&&Number.isSafeInteger(news.reuseAt)&&news.reuseAt>=0&&
+      Number.isSafeInteger(news.next)&&news.next>=0&&news.next<=perPage.banner,'NEWS_INDEX')
+    const active=new Set((c.news??[]).map(n=>keyFor(n.id))),slots=new Set<number>()
+    for(const [owner,e] of Object.entries(news.entries)){
+      check(active.has(owner)&&Number.isInteger(e.slot)&&e.slot>=0&&e.slot<news.next&&!slots.has(e.slot),'NEWS_SLOT')
+      check(/^[a-f\d]{64}$/.test(e.urlHash)&&stamp(e.checkedAt)&&typeof e.present==='boolean','NEWS_OWNER')
+      slots.add(e.slot)
+    }
+    if(news.next){
+      total++
+      const bytes=a.pages.get(pageName('news',news.bank)),sheet=m.atlases.find(p=>p.kind==='news'&&p.page===news.bank)
+      check(bytes&&bytes.length<8*1024*1024&&sheet?.revision===hash(bytes)&&sheet.layoutVersion==='fixed-v1','NEWS_SHEET_HASH')
+      const meta=await sharp(bytes,{limitInputPixels:1024*1024}).metadata()
+      check(meta.width===1024&&meta.height===1024&&meta.format==='png'&&meta.channels===4,'NEWS_SHEET_FORMAT')
+    }
+  }
+  for(const n of c.news??[]){
+    const owner=news?.entries[keyFor(n.id)]
+    check(news&&owner?.present?n.image&&hash(n.image)===hash(newsTile(owner.slot,news.bank)):n.image==null,'NEWS_UV')
+  }
   check(total===m.atlases.length&&total===a.pages.size,'SHEET_COUNT')
 }
 export function files(bundle:Bundle){
@@ -87,10 +110,11 @@ export async function readBundle(read:(name:string)=>Promise<Buffer>,expectedHas
   if(expectedHash)check(hash(manifest)===expectedHash,'STALE_DEPLOYMENT')
   const catalog:Catalog=await json('shops.json'),status:StatusFile=await json('status.json')
   const atlas:Atlas={sheets:manifest.atlases,indexes:await json('layout.json'),pages:new Map()}
-  const maxSheets=kinds.reduce((sum,k)=>sum+Math.ceil(caps[k]/perPage[k]),0)
+  const maxSheets=kinds.reduce((sum,k)=>sum+Math.ceil(caps[k]/perPage[k]),1)
   check(Array.isArray(manifest.atlases)&&manifest.atlases.length<=maxSheets,'ATLAS_COUNT')
   for(const item of manifest.atlases){
-    check(kinds.includes(item.kind)&&Number.isInteger(item.page)&&item.page>=0&&item.page<caps[item.kind]/perPage[item.kind],'PAGE')
+    check(Number.isInteger(item.page)&&item.page>=0&&(item.kind==='news'?item.page<=1:
+      kinds.includes(item.kind)&&item.page<caps[item.kind]/perPage[item.kind]),'PAGE')
     const name=pageName(item.kind,item.page)
     atlas.pages.set(name,await read(name))
   }
