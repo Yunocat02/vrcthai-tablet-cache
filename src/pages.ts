@@ -1,4 +1,4 @@
-import {appendFile} from 'node:fs/promises'
+import {appendFile,writeFile} from 'node:fs/promises'
 import {readBundle,stage} from './bundle.ts'
 import {check} from './catalog.ts'
 import {checkImage,https} from './network.ts'
@@ -6,6 +6,14 @@ import {run} from './sync.ts'
 import {guardStore} from './guard.ts'
 
 const SOURCE='https://api.vrcthai.com/shops'
+// Written for the workflow's Gist step. Outside .live-site, so it is never deployed to Pages.
+export const STATUS_FILE='.status-gist.json'
+// Minutes between Pages deployments when only live status changed. 0 deploys every run.
+export function refreshSeconds(raw:string|undefined){
+  const minutes=raw===undefined||raw.trim()===''?30:Number(raw)
+  check(Number.isInteger(minutes)&&minutes>=0&&minutes<=1440,'PAGES_REFRESH_INVALID')
+  return minutes===0?undefined:minutes*60
+}
 export async function sync(){
   const e=process.env
   check(e.GITHUB_ACTIONS==='true'&&e.GITHUB_REPOSITORY==='Yunocat02/vrcthai-tablet-cache'&&
@@ -13,6 +21,7 @@ export async function sync(){
   const hosts=(e.IMAGE_HOSTS||'').split(',').map(h=>h.trim().toLowerCase()).filter(Boolean)
   check(hosts.length,'IMAGE_HOSTS_REQUIRED')
   const pages='https://yunocat02.github.io/vrcthai-tablet-cache/'
+  const pagesRefresh=refreshSeconds(e.PAGES_REFRESH_MINUTES)
   const guard=guardStore()
   const saved=await guard.read()
   const wait=(saved.lastStart+300)*1000-Date.now()
@@ -44,8 +53,11 @@ export async function sync(){
       await new Promise(resolve=>setTimeout(resolve,450))
       return https(source,{max:6*1024*1024,headers:modified?{'If-Modified-Since':modified}:{}})
     },
-    stage:bundle=>stage(bundle,'live')
+    stage:bundle=>stage(bundle,'live'),
+    pagesRefresh
   })
-  await appendFile(e.GITHUB_OUTPUT,'ready='+String(result.ready)+'\n')
-  console.log(JSON.stringify(result))
+  const {status,...summary}=result
+  if(status)await writeFile(STATUS_FILE,JSON.stringify(status))
+  await appendFile(e.GITHUB_OUTPUT,'ready='+String(result.ready)+'\nstatus='+String(!!status)+'\n')
+  console.log(JSON.stringify({...summary,gist:!!status}))
 }

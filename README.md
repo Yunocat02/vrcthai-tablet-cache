@@ -6,11 +6,24 @@ The shared feed for VRCTH Tablet, maintained by **Yunocat ༊∗·˚**. The serv
 
 ## Refresh cycle
 
-A Cloudflare Worker dispatches [pages.yml](.github/workflows/pages.yml) on `main` every five minutes. The workflow accepts `workflow_dispatch` only. Keep the dispatch credential in the Worker secret store. A second scheduler would compete for the same update window.
+A Cloudflare Worker dispatches [pages.yml](.github/workflows/pages.yml) on `main` every six minutes. The workflow accepts `workflow_dispatch` only. Keep the dispatch credential in the Worker secret store. A second scheduler would compete for the same update window.
 
 The single-writer guard enforces at least 300 seconds between source refreshes. A job arriving up to 45 seconds early can wait and check again when no server cooldown applies. Queue delays, rate limits and Pages propagation can extend the time between published snapshots. To check freshness, compare the timestamps in the manifest with the latest successful deployment.
 
 Each cycle reads all pages of [shops](https://api.vrcthai.com/shops) in batches of 50, deduplicates by shop ID and excludes archived entries. The service checks [live status](https://api.vrcthai.com/shops/live-status) using ETags when available and reads [community news](https://api.vrcthai.com/vrchat/news) once per cycle.
+
+### Two lanes
+
+Every cycle still runs as the single writer, but it deploys Pages only when it has to:
+
+| Lane | Content | Where | When |
+|---|---|---|---|
+| Slow | `manifest.json`, `shops.json`, `status.json`, atlases | GitHub Pages | Shops, news or images changed, or the served status is `PAGES_REFRESH_MINUTES` old (default 30, `0` deploys every cycle) |
+| Fast | `status.json` with `statusCheckedAt` | A GitHub Gist | Every cycle, when its catalog matches the one Pages serves |
+
+The Gist file has the Pages `status.json` fields plus `statusCheckedAt`. It is written only when its `catalogVersion` equals the catalog Pages currently serves. After a catalog change it pauses until Pages serves the new catalog. Readers must still check `catalogVersion` and never accept an older `statusCheckedAt`.
+
+To turn the fast lane on, the repository owner creates a Gist with a file named `status.json`, then adds the repository variable `GIST_ID` (the Gist id) and the secret `GIST_TOKEN` (a fine-grained token with only the Gists read and write permission). Without both, the Gist step is skipped. A Gist failure is reported as a warning and never blocks the Pages deployment.
 
 ## Published files
 

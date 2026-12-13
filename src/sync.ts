@@ -21,7 +21,12 @@ export type Runner={
   live:(etag:string)=>Promise<Live>
   image:LoadImage
   stage:(bundle:Bundle)=>Promise<void>
+  // Seconds. When set, Pages is redeployed only if shops, news or images changed, or the
+  // served status is at least this old. Unset: deploy on every successful run.
+  pagesRefresh?:number
 }
+// Fast-lane status for the Gist: Pages status.json plus its check time.
+export type LiveStatus=Bundle['status']&{statusCheckedAt:number}
 export function timeToRetry(raw:string|undefined,now:number,strikes:number) {
   const fallback=now+900*2**Math.min(6,strikes)
   if(!raw)return fallback
@@ -44,7 +49,7 @@ export function canStart(g:Guard,now:number){
 }
 export async function run(r:Runner){
   let g=await r.read()
-  if(!canStart(g,r.now()))return {ready:false}
+  if(!canStart(g,r.now()))return {ready:false,status:undefined as LiveStatus|undefined}
   let prev:Bundle|undefined
   if(g.manifestHash){
     try{prev=await r.restore(g.manifestHash)}
@@ -56,7 +61,7 @@ export async function run(r:Runner){
       if(!(error instanceof Error)||error.message!=='STALE_DEPLOYMENT')throw error
       prev=await r.restore()
       g={...g,manifestHash:hash(prev.manifest),previousHash:undefined,etag:''}
-      console.warn('RESUMING_FROM_SERVED_DEPLOYMENT')
+      console.log('::warning title=RESUMING_FROM_SERVED_DEPLOYMENT::Pages did not publish the previous deployment. Continuing from the deployment it serves.')
     }
   }
   check(!g.manifestHash||prev,'MISSING_PUBLISHED_CACHE')
@@ -65,7 +70,7 @@ export async function run(r:Runner){
   const reservation:Guard={...g,lastStart:r.now(),busy:true}
   await r.save(reservation)
   let startedImages=false
-  let result:Bundle,etag='',metrics
+  let result:Bundle,etag='',metrics,deploy=true
   try{
     const rows=await paginate(r.page)
     const checked=r.now()
@@ -107,7 +112,14 @@ export async function run(r:Runner){
     metrics=built.metrics
     result=createBundle(src,built.atlas,checked,statusCheckedAt,news.items,newsCheckedAt)
     await validate(result)
-    await r.stage(result)
+    // Skip the Pages deployment when only live status changed. Image check times live in
+    // the layout, so a recheck still deploys and is not repeated on the next run.
+    if(prev&&r.pagesRefresh!==undefined&&
+      prev.manifest.catalogVersion===result.manifest.catalogVersion&&
+      prev.manifest.layoutHash===result.manifest.layoutHash&&
+      hash(prev.manifest.atlases)===hash(result.manifest.atlases)&&
+      r.now()-prev.manifest.statusCheckedAt<r.pagesRefresh)deploy=false
+    if(deploy)await r.stage(result)
   }catch(error){
     const limited=error instanceof RateLimit
     const now=r.now()
@@ -118,6 +130,17 @@ export async function run(r:Runner){
     await r.save({...reservation,busy:false,blockedUntil,strikes:g.strikes+(limited?1:0)})
     throw error
   }
+  // Tablets only accept Gist status for the catalog Pages serves. When the catalog changes,
+  // hold the Gist until Pages serves the new one; a later run then sees it as prev.
+  const status:LiveStatus|undefined=prev&&prev.manifest.catalogVersion===result.manifest.catalogVersion?
+    {...result.status,statusCheckedAt:result.manifest.statusCheckedAt}:undefined
+  const summary={shops:result.catalog.shops.length,news:result.catalog.news?.length,...metrics}
+  if(!deploy){
+    // Pages still serves prev. Keep its checksum and the ETag that pairs with prev.status,
+    // so a later 304 never restores live data older than what the Gist already shows.
+    await r.save({...reservation,busy:false,strikes:0,blockedUntil:0})
+    return {ready:false,status,...summary}
+  }
   // Never fall back across a change of slots, image check times or texture revisions.
   // The guard retains just one checksum, without storing any shop or image data.
   const manifestHash=hash(result.manifest)
@@ -125,5 +148,5 @@ export async function run(r:Runner){
     prev.manifest.layoutHash===result.manifest.layoutHash &&
     hash(prev.manifest.atlases)===hash(result.manifest.atlases) ? g.manifestHash : undefined
   await r.save({...reservation,busy:false,strikes:0,blockedUntil:0,etag,manifestHash,previousHash})
-  return {ready:true,shops:result.catalog.shops.length,news:result.catalog.news?.length,...metrics}
+  return {ready:true,status,...summary}
 }
