@@ -50,7 +50,7 @@ export async function run(r:Runner){
       // Pages may report success and continue serving the last deployment.
       // Allow propagation first. Only a fully validated predecessor can recover.
       if(!(error instanceof Error)||error.message!=='STALE_DEPLOYMENT'||
-        !g.previousHash||r.now()-g.lastStart<900)throw error
+        !g.previousHash||r.now()-g.lastStart<840)throw error
       prev=await r.restore(g.previousHash)
       g={...g,manifestHash:g.previousHash,previousHash:undefined,etag:''}
       console.warn('RECHECKING_PREVIOUS_DEPLOYMENT')
