@@ -1,8 +1,6 @@
 name: VRCTHAI tablet mirror
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '3-59/5 * * * *'
 run-name: 'VRCTH refresh · ${{ github.event_name }}'
 permissions: {}
 concurrency:
