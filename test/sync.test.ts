@@ -41,7 +41,7 @@ test('Pages can recover the exact previous deployment after propagation without 
     if(expected!==hash(prior.manifest))throw new Error('STALE_DEPLOYMENT')
     return prior
   }
-  state.now+=899
+  state.now+=839
   await assert.rejects(run(deps),/STALE_DEPLOYMENT/)
   state.now++
   await assert.rejects(run({...deps,restore:async()=>{throw new Error('SHEET_HASH')}}),/SHEET_HASH/)
