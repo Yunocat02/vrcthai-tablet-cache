@@ -18,7 +18,7 @@ Every cycle still runs as the single writer, but it deploys Pages only when it h
 
 | Lane | Content | Where | When |
 |---|---|---|---|
-| Slow | `manifest.json`, `shops.json`, `status.json`, atlases | GitHub Pages | Shops, news or images changed, or the served status is `PAGES_REFRESH_MINUTES` old (default 30, at most 60, `0` deploys every cycle). Each deployment refreshes `catalogCheckedAt` and `newsCheckedAt`; tablets mark shops and news stale after 2 hours |
+| Slow | `manifest.json`, `shops.json`, `status.json`, atlases | GitHub Pages | Shops, news or images changed, or the served status is `PAGES_REFRESH_MINUTES` old (default `0`: every cycle, which tablets built before the Gist lane need; set 30 once every world has the new tablet; at most 60). Each deployment refreshes `catalogCheckedAt` and `newsCheckedAt`; tablets mark shops and news stale after 2 hours |
 | Fast | `status.json` with `statusCheckedAt` | A GitHub Gist | Every cycle, when its catalog matches the one Pages serves |
 
 The Gist file has the Pages `status.json` fields plus `statusCheckedAt`. It is written only when its `catalogVersion` equals the catalog Pages currently serves. After a catalog change it pauses until Pages serves the new catalog. Readers must still check `catalogVersion` and never accept an older `statusCheckedAt`.

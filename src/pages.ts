@@ -8,10 +8,11 @@ import {guardStore} from './guard.ts'
 const SOURCE='https://api.vrcthai.com/shops'
 // Written for the workflow's Gist step. Outside .live-site, so it is never deployed to Pages.
 export const STATUS_FILE='.status-gist.json'
-// Minutes between Pages deployments when only live status changed. 0 deploys every run.
+// Minutes between Pages deployments when only live status changed. 0 (the default) deploys
+// every run, which tablets built before the Gist lane need to stay fresh.
 // At most 60: tablets mark shops and news stale when catalogCheckedAt is 2 hours old.
 export function refreshSeconds(raw:string|undefined){
-  const minutes=raw===undefined||raw.trim()===''?30:Number(raw)
+  const minutes=raw===undefined||raw.trim()===''?0:Number(raw)
   check(Number.isInteger(minutes)&&minutes>=0&&minutes<=60,'PAGES_REFRESH_INVALID')
   return minutes===0?undefined:minutes*60
 }
