@@ -16,7 +16,6 @@ jobs:
       contents: write
     outputs:
       ready: ${{ steps.sync.outputs.ready }}
-      artifact: ${{ steps.pack.outputs.artifact_id }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -54,20 +53,3 @@ jobs:
     steps:
       - id: publish
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
-  cleanup:
-    if: always() && needs.prepare.outputs.artifact != ''
-    needs: [prepare, deploy]
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    permissions:
-      actions: write
-    steps:
-      - name: Remove this run's temporary Pages artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.prepare.outputs.artifact }}
-        run: |
-          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
-          route="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
-          [[ "$(gh api "$route" --jq .workflow_run.id)" == "$GITHUB_RUN_ID" ]]
-          gh api --method DELETE "$route"
