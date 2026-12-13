@@ -24,6 +24,8 @@ export type Runner={
   // Seconds. When set, Pages is redeployed only if shops, news or images changed, or the
   // served status is at least this old. Unset: deploy on every successful run.
   pagesRefresh?:number
+  // Reports a recovered problem. pages.ts turns it into a workflow warning; tests stay quiet.
+  warn?:(code:string,text:string)=>void
 }
 // Fast-lane status for the Gist: Pages status.json plus its check time.
 export type LiveStatus=Bundle['status']&{statusCheckedAt:number}
@@ -61,7 +63,9 @@ export async function run(r:Runner){
       if(!(error instanceof Error)||error.message!=='STALE_DEPLOYMENT')throw error
       prev=await r.restore()
       g={...g,manifestHash:hash(prev.manifest),previousHash:undefined,etag:''}
-      console.log('::warning title=RESUMING_FROM_SERVED_DEPLOYMENT::Pages did not publish the previous deployment. Continuing from the deployment it serves.')
+      const warn=r.warn??(code=>console.warn(code))
+      warn('RESUMING_FROM_SERVED_DEPLOYMENT',
+        'Pages did not publish the previous deployment. Continuing from the deployment it serves.')
     }
   }
   check(!g.manifestHash||prev,'MISSING_PUBLISHED_CACHE')

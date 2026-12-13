@@ -70,7 +70,7 @@ The workflow runs on `Yunocat02/vrcthai-tablet-cache` with GitHub Actions select
 
 The `vrcth-sync-state` branch contains a single fileless commit that protects the update window. Preserve it during maintenance. For a migration, pause dispatches, wait for active jobs to finish, run `node src/migrate-guard.ts <branch> "<header>"` locally and verify the original SHA before publishing the code and state together.
 
-Pages can acknowledge a deployment and keep serving an older snapshot, or time out and cancel it. When the served manifest does not match the guard, the next job logs `RESUMING_FROM_SERVED_DEPLOYMENT` and continues from the bundle Pages actually serves, because that is the only snapshot clients can have seen. It validates the complete bundle, discards the newer live-status ETag and honors the existing cooldown. Any other restore error still stops the refresh. The deploy step waits up to 20 minutes for Pages.
+Pages can acknowledge a deployment and keep serving an older snapshot, or time out and cancel it. When the served manifest does not match the guard, the next job logs `RESUMING_FROM_SERVED_DEPLOYMENT` and continues from the bundle Pages actually serves, because that is the only snapshot clients can have seen. It validates the complete bundle, discards the newer live-status ETag and honors the existing cooldown. Any other restore error still stops the refresh. The deploy step waits up to 10 minutes for Pages, the action's maximum.
 
 | Condition | Operator action |
 | --- | --- |
