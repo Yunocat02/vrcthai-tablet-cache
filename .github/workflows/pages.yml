@@ -31,6 +31,21 @@ jobs:
         env:
           IMAGE_HOSTS: ${{ vars.IMAGE_HOSTS }}
           VRCTHAI_APPROVED: ${{ vars.VRCTHAI_APPROVED }}
+          PAGES_REFRESH_MINUTES: ${{ vars.PAGES_REFRESH_MINUTES }}
+      # Fast lane: live status to a Gist without a Pages deployment. Skipped until the
+      # GIST_ID variable and GIST_TOKEN secret exist. A Gist failure never blocks Pages.
+      - name: Publish live status to the Gist
+        if: steps.sync.outputs.status == 'true' && vars.GIST_ID != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GIST_TOKEN }}
+          GIST_ID: ${{ vars.GIST_ID }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "::warning::GIST_TOKEN secret is not set. Skipping the Gist."; exit 0; fi
+          [[ "$GIST_ID" =~ ^[0-9a-f]{20,40}$ ]] || { echo "::error::GIST_ID is not a Gist id"; exit 1; }
+          jq -n --rawfile c .status-gist.json '{files:{"status.json":{content:$c}}}' > .gist-body.json
+          gh api --method PATCH "/gists/$GIST_ID" --input .gist-body.json --silent
+          echo "Gist status.json updated"
       - if: steps.sync.outputs.ready == 'true'
         run: cp site/index.html .live-site/index.html
       - id: pack

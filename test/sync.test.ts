@@ -165,3 +165,54 @@ test('NET-01 partial catalog, timeout, 5xx, stale cache and sensitive metadata',
   state.published=undefined
   await assert.rejects(run({...deps}),/MISSING_PUBLISHED_CACHE/)
 })
+// Fast lane: live-only changes go to the Gist; Pages redeploys only on real changes or age.
+const plainRows=(name?:string)=>async()=>demoRows().slice(0,2).map(r=>({...r,shop_info:{...r.shop_info,
+  shop_logo_url:null,shop_promote_url:null,...(name?{shop_name:name+' '+r.shop_info.shop_id}:{})}}))
+test('live-only changes skip Pages, keep the served checksum and ETag, and still publish Gist status',async()=>{
+  const {deps,state}=setup()
+  const first=await run(deps)
+  assert.equal(first.status,undefined)
+  const served=state.published!
+  const guard=state.guard
+  state.now+=300
+  const out=await run({...deps,pagesRefresh:1800})
+  assert.equal(out.ready,false)
+  assert.equal(state.published,served)
+  assert.equal(state.guard.manifestHash,guard.manifestHash)
+  assert.equal(state.guard.etag,guard.etag)
+  assert.equal(state.guard.lastStart,state.now)
+  assert.equal(state.guard.busy,false)
+  assert.ok(out.status)
+  assert.equal(out.status.catalogVersion,served.manifest.catalogVersion)
+  assert.equal(out.status.statusCheckedAt,state.now)
+  assert.equal(out.status.statusVersion,hash({catalogVersion:out.status.catalogVersion,items:out.status.items}))
+  assert.deepEqual(Object.keys(out.status.items).sort(),served.catalog.shops.map(s=>s.id).sort())
+})
+test('Pages refreshes once the served status reaches the refresh age',async()=>{
+  const {deps,state}=setup()
+  await run(deps)
+  const served=state.published!
+  state.now+=1799
+  assert.equal((await run({...deps,pagesRefresh:1800})).ready,false)
+  state.now+=301
+  const out=await run({...deps,pagesRefresh:1800})
+  assert.equal(out.ready,true)
+  assert.notEqual(state.published,served)
+  assert.equal(state.guard.manifestHash,hash(state.published!.manifest))
+  assert.ok(out.status)
+})
+test('a catalog change deploys and holds the Gist until Pages serves the new catalog',async()=>{
+  const {deps,state}=setup()
+  await run(deps)
+  const old=state.published!
+  state.now+=300
+  const changed=await run({...deps,page:plainRows('Renamed'),pagesRefresh:1800})
+  assert.equal(changed.ready,true)
+  assert.equal(changed.status,undefined)
+  assert.notEqual(state.published!.manifest.catalogVersion,old.manifest.catalogVersion)
+  // Pages now serves the new catalog: the next run publishes Gist status for it.
+  state.now+=300
+  const next=await run({...deps,page:plainRows('Renamed'),pagesRefresh:1800})
+  assert.equal(next.ready,false)
+  assert.equal(next.status?.catalogVersion,state.published!.manifest.catalogVersion)
+})
