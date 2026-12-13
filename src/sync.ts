@@ -4,7 +4,8 @@ import {normalizeNews} from './news.ts'
 import {createBundle,validate,type Bundle} from './bundle.ts'
 
 export type Guard={
-  lastStart:number, blockedUntil:number, strikes:number, busy:boolean, manifestHash:string, etag:string
+  lastStart:number, blockedUntil:number, strikes:number, busy:boolean, manifestHash:string, etag:string,
+  previousHash?:string
 }
 export const initial:Guard={lastStart:0,blockedUntil:0,strikes:0,busy:false,manifestHash:'',etag:''}
 export type Live={status:number,data?:unknown,etag?:string}
@@ -33,14 +34,28 @@ export function canStart(g:Guard,now:number){
   check(g&&typeof g.busy==='boolean'&&typeof g.manifestHash==='string'&&typeof g.etag==='string'&&
     [g.lastStart,g.blockedUntil,g.strikes].every(n=>Number.isSafeInteger(n)&&n>=0)&&
     (!g.manifestHash||/^[0-9a-f]{64}$/.test(g.manifestHash))&&
+    (g.previousHash===undefined||(typeof g.previousHash==='string'&&/^[0-9a-f]{64}$/.test(g.previousHash)&&
+      !!g.manifestHash&&g.manifestHash!==g.previousHash))&&
     (!g.etag||/^(W\/)?"[\w.-]{1,128}"$/.test(g.etag)),'GUARD_MISSING_OR_INVALID')
   check(!g.busy,'GUARD_UNFINISHED')
   return now>=Math.max(g.lastStart+300,g.blockedUntil)
 }
 export async function run(r:Runner){
-  const g=await r.read()
+  let g=await r.read()
   if(!canStart(g,r.now()))return {ready:false}
-  const prev=g.manifestHash?await r.restore(g.manifestHash):undefined
+  let prev:Bundle|undefined
+  if(g.manifestHash){
+    try{prev=await r.restore(g.manifestHash)}
+    catch(error){
+      // Pages may report success and continue serving the last deployment.
+      // Allow propagation first. Only a fully validated predecessor can recover.
+      if(!(error instanceof Error)||error.message!=='STALE_DEPLOYMENT'||
+        !g.previousHash||r.now()-g.lastStart<900)throw error
+      prev=await r.restore(g.previousHash)
+      g={...g,manifestHash:g.previousHash,previousHash:undefined,etag:''}
+      console.warn('RECHECKING_PREVIOUS_DEPLOYMENT')
+    }
+  }
   check(!g.manifestHash||prev,'MISSING_PUBLISHED_CACHE')
   if(prev){await validate(prev);check(hash(prev.manifest)===g.manifestHash,'CACHE_MISMATCH')}
   // A persistent reservation is required before touching upstream, even after a cancellation.
@@ -100,8 +115,12 @@ export async function run(r:Runner){
     await r.save({...reservation,busy:false,blockedUntil,strikes:g.strikes+(limited?1:0)})
     throw error
   }
-  // If deployment fails after this point, verify the published manifest during recovery.
-  // A stale CDN or an aborted deployment must never reset the slot allocator.
-  await r.save({...reservation,busy:false,strikes:0,blockedUntil:0,etag,manifestHash:hash(result.manifest)})
+  // Never fall back across a change of slots, image check times or texture revisions.
+  // The guard retains just one checksum, without storing any shop or image data.
+  const manifestHash=hash(result.manifest)
+  const previousHash=prev && manifestHash!==g.manifestHash && metrics.downloads===0 &&
+    prev.manifest.layoutHash===result.manifest.layoutHash &&
+    hash(prev.manifest.atlases)===hash(result.manifest.atlases) ? g.manifestHash : undefined
+  await r.save({...reservation,busy:false,strikes:0,blockedUntil:0,etag,manifestHash,previousHash})
   return {ready:true,shops:result.catalog.shops.length,news:result.catalog.news?.length,...metrics}
 }

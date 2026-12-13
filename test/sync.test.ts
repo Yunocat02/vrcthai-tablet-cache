@@ -4,6 +4,7 @@ import {RateLimit} from '../src/atlas.ts'
 import {demoTime,demoRows,demoImage} from '../src/fixture.ts'
 import {type Bundle} from '../src/bundle.ts'
 import {run,type Runner,initial, timeToRetry} from '../src/sync.ts'
+import {hash} from '../src/catalog.ts'
 
 function setup(){
   const state={guard:{...initial},now:demoTime,calls:[] as string[],published:undefined as Bundle|undefined}
@@ -27,6 +28,50 @@ function setup(){
   }
   return {deps,state}
 }
+test('Pages can recover the exact previous deployment after propagation without reusing an ETag',async()=>{
+  const {deps,state}=setup()
+  await run(deps)
+  const prior=state.published!
+  state.now+=300
+  await run(deps)
+  assert.equal(state.guard.previousHash,hash(prior.manifest))
+  const guard=state.guard
+  state.calls=[]
+  deps.restore=async expected=>{
+    if(expected!==hash(prior.manifest))throw new Error('STALE_DEPLOYMENT')
+    return prior
+  }
+  state.now+=899
+  await assert.rejects(run(deps),/STALE_DEPLOYMENT/)
+  state.now++
+  await assert.rejects(run({...deps,restore:async()=>{throw new Error('SHEET_HASH')}}),/SHEET_HASH/)
+  await assert.rejects(run({...deps,restore:async()=>{throw new Error('STALE_DEPLOYMENT')}}),/STALE_DEPLOYMENT/)
+  await assert.rejects(run({...deps,restore:async h=>{
+    if(h!==guard.previousHash)throw new Error('STALE_DEPLOYMENT')
+    return state.published!
+  }}),/CACHE_MISMATCH/)
+  assert.deepEqual(state.guard,guard)
+  assert.deepEqual(state.calls,[])
+  state.guard={...guard,blockedUntil:state.now+60}
+  assert.equal((await run(deps)).ready,false)
+  state.now+=60
+  let seen='unused'
+  await run({...deps,live:async tag=>{seen=tag;return deps.live(tag)}})
+  assert.equal(seen,'')
+  assert.deepEqual(state.calls,['shops','live'])
+  assert.equal(state.guard.manifestHash,hash(state.published!.manifest))
+  assert.equal(state.guard.previousHash,hash(prior.manifest))
+})
+test('Pages cannot restore a predecessor after atlas changes',async()=>{
+  const {deps,state}=setup()
+  await run(deps)
+  state.now+=300
+  await run({...deps,page:async()=>demoRows().slice(0,2),image:demoImage})
+  assert.ok(state.published!.atlas.pages.size>0)
+  assert.equal(state.guard.previousHash,undefined)
+  state.now+=7200
+  await assert.rejects(run({...deps,restore:async()=>{throw new Error('STALE_DEPLOYMENT')}}),/STALE_DEPLOYMENT/)
+})
 test('news shares the global clock and keeps the previous verified feed on optional failure',async()=>{
   const {deps,state}=setup()
   const note={id:'a',shop_id:'100',category:'announcement',title_th:'ข่าว',title:'News',

@@ -12,7 +12,7 @@ export function guardStore(cwd=process.cwd()){
   let current=''
   const tree=git(['mktree'])
   const record=(g:Guard)=>JSON.stringify({lastStart:g.lastStart,blockedUntil:g.blockedUntil,
-    strikes:g.strikes,busy:g.busy,manifestHash:g.manifestHash,etag:g.etag})
+    strikes:g.strikes,busy:g.busy,manifestHash:g.manifestHash,etag:g.etag,previousHash:g.previousHash})
   function readFrom(source:string,header:string){
     git(['fetch','--quiet','--no-tags','origin',source])
     const sha=git(['rev-parse','FETCH_HEAD'])

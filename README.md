@@ -1,76 +1,73 @@
-# VRCTH Tablet
+# VRCTH Tablet Cache
 
-**Yunocat ༊∗·˚** · **ข้อมูลร้านจาก VRCTHAI (vrcthai.com)**
+The shared feed for VRCTH Tablet, maintained by **Yunocat ༊∗·˚**. The service publishes the current shop directory, opening hours, live status, announcements and image atlases to GitHub Pages. World authors can use the configured prefab without running a mirror.
 
-[หน้าแคช](https://yunocat02.github.io/vrcthai-tablet-cache/) · [สถานะการซิงก์](https://github.com/Yunocat02/vrcthai-tablet-cache/actions/workflows/pages.yml) · [ข่าวและกิจกรรม](https://api.vrcthai.com/vrchat/news)
+[Published feed](https://yunocat02.github.io/vrcthai-tablet-cache/) · [Workflow history](https://github.com/Yunocat02/vrcthai-tablet-cache/actions/workflows/pages.yml) · [VRCTHAI API](https://api.vrcthai.com/docs)
 
-แท็บเล็ตอ่านข้อมูลจาก GitHub Pages ร่วมกันทุก World คนติดตั้ง Prefab ใช้ URL เดิมได้เลย ไม่ต้องตั้งเซิร์ฟเวอร์หรือใส่ API key
+## Refresh cycle
 
-## ข้อมูลบนหน้าจอ
+A Cloudflare Worker dispatches [pages.yml](.github/workflows/pages.yml) on `main` every five minutes. The workflow accepts `workflow_dispatch` only. Keep the dispatch credential in the Worker secret store. A second scheduler would compete for the same update window.
 
-- ดึง [รายชื่อร้าน](https://api.vrcthai.com/shops) ครั้งละ 50 รายการจนครบทุกหน้า รวมร้านซ้ำตาม ID และตัดร้านที่เก็บถาวรออก ตรวจ [สถานะร้าน](https://api.vrcthai.com/shops/live-status) อีกครั้งต่อรอบ โดยใช้ ETag เมื่อมี
-- เวลาเปิดอิง **GMT+7** รองรับตารางรายสัปดาห์ รายเดือน วันที่ระบุ และรอบข้ามเที่ยงคืน การมีตารางไม่ได้ยืนยันว่าร้านเปิดอยู่จริง
-- สถานะ `open`, `closed` และ `unknown` ใช้เวลา `checkedAt` รายร้าน ถ้าเกิน 15 นาทีให้แสดงว่าข้อมูลเก่า การตอบ 304 ไม่ต่ออายุสถานะ กรณีข้อมูลขัดกันให้รอยืนยัน จำนวนคนที่เป็น `null` หมายถึงไม่ทราบ
-- ป้าย **18+** มาจากแท็ก `nsfw` หรือ `18+` ของร้านเท่านั้น ร้านยังปรากฏทุกหน้า ให้แสดงคำเตือนตาม `adultOnly` รวมถึงข่าวและกิจกรรมที่อ้างถึงร้านผ่าน `shopId` ป้ายนี้ไม่ได้ตรวจอายุผู้ใช้
-- ตาราง `ONCE` ที่มีวันที่และเวลาแน่นอนจะขึ้นเป็นรอบเปิดพิเศษจนจบรอบ
+The single-writer guard enforces at least 300 seconds between source refreshes. A job arriving up to 45 seconds early can wait and check again when no server cooldown applies. Queue delays, rate limits and Pages propagation can extend the time between published snapshots. To check freshness, compare the timestamps in the manifest with the latest successful deployment.
 
-### ข่าวและกิจกรรม
+Each cycle reads all pages of [shops](https://api.vrcthai.com/shops) in batches of 50, deduplicates by shop ID and excludes archived entries. The service checks [live status](https://api.vrcthai.com/shops/live-status) using ETags when available and reads [community news](https://api.vrcthai.com/vrchat/news) once per cycle.
 
-อ่าน [ข่าวรวม VRCTHAI](https://api.vrcthai.com/vrchat/news) ครั้งเดียวต่อรอบ แยกรายการตาม `category` เป็นประกาศ ข่าว คอลแลบ โปรโมชั่น และกิจกรรม เรียงรายการปักหมุดก่อน แล้วตามด้วยข่าวล่าสุด รวมสูงสุด 50 รายการ ช่วงท้ายเติมรอบพิเศษตามตาราง `ONCE` หากไม่ซ้ำกับกิจกรรมที่มีอยู่
+## Published files
 
-- `publishedAt` คือเวลาเผยแพร่ ส่วน `start` และ `end` เป็นเวลาเริ่มและจบกิจกรรมแบบ Unix seconds เฉพาะรายการที่มีเวลาครบ ข่าวกิจกรรมที่ขาดเวลาจบจะมี `category: "event"` กับ `kind: "news"` ให้แสดงวันที่เผยแพร่เท่านั้น
-- `shopId` ใช้เปิดรายละเอียดร้านที่ยังมีในรายการ ข่าวชุมชนที่ไม่มีร้านตรงกันจะแสดงชื่อแหล่งข่าว `shopName` เมื่อมีและไม่เปิดลิงก์ไปยังร้านอื่น
-- `titleTh`, `titleEn` ยาวได้ 96 ตัวอักษร และ `bodyTh`, `bodyEn` ยาวได้ 360 ตัวอักษร ใช้ข้อความภาษาต้นทางเมื่อไม่มีคำแปล ตัดลิงก์ ข้อมูลติดต่อ และรหัสแพลตฟอร์มออกก่อนเผยแพร่
-- เมื่ออ่านข่าวไม่สำเร็จ ใช้ชุดข่าวที่ตรวจผ่านรอบก่อนโดยคง `newsCheckedAt` เดิม กรองกิจกรรมที่สิ้นสุดแล้วออก หากได้รับ 429 ให้หยุดงานทั้งรอบ
+| Path | Contents |
+| --- | --- |
+| [manifest.json](https://yunocat02.github.io/vrcthai-tablet-cache/manifest.json) | Schema, catalog and status versions, check times and per-sheet revisions |
+| [shops.json](https://yunocat02.github.io/vrcthai-tablet-cache/shops.json) | Shop profiles, tags, age advisories, opening windows, image coordinates and news |
+| [status.json](https://yunocat02.github.io/vrcthai-tablet-cache/status.json) | Status, attendance, source and check time keyed by shop ID |
+| `atlas/logo-00.png` … `logo-07.png` | Up to 64 logos per sheet |
+| `atlas/banner-00.png` … `banner-15.png` | Up to 32 banners per sheet |
+| `atlas/news-00.png` and `news-01.png` | Alternating sheets of up to 32 news images each |
+| `layout.json` | Slot assignments, ID and URL fingerprints and image check times for the next refresh |
 
-## ตรวจในเครื่อง
+### Reader contract
 
-ใช้ Node.js 24.12 ขึ้นไปในสาย 24 แล้วรันจากราก repo
+- Require schema version 1. Match `catalogVersion` and `statusVersion` to the manifest before replacing a working snapshot. Interpret each opening window as a half-open interval in Unix seconds. Display local times in GMT+7.
+- Weekly, monthly, one-off and overnight openings are estimates. Use the per-shop `checkedAt` for live status. Treat readings older than 15 minutes as stale. HTTP 304 preserves the previous observation time. A null attendance count means unknown.
+- Show an **18+** advisory for `adultOnly`. Older snapshots may require the `nsfw` or `18+` tag. The advisory also applies to linked news. All shops remain visible.
+- The news list contains up to 50 entries with pinned posts first. It may include one-off openings. Use `publishedAt` for post age and `start` and `end` for complete event intervals. An event without an end time remains a news item. Resolve shop links by `shopId` and display `shopName` for unlinked announcements. Treat an absent news list as empty.
+- News titles are limited to 96 characters and bodies to 360. Missing translations use the source language. The feed strips links, contact details and platform identifiers. During a news outage the service can retain validated, unexpired entries and their original `newsCheckedAt`.
+
+### Images
+
+Sheets are 1024 × 1024 PNGs, allocated on demand. Coordinates in `{page, uv: [x, y, width, height]}` use a bottom-left origin and exclude a two-pixel gutter. Reuse matching revisions, center-crop banners to fill their frames and leave missing images empty.
+
+The service checks changed URLs and revalidates unchanged images after 60 minutes. It processes up to 256 URLs per cycle, with a limit of 6 MiB and 12 megapixels per static JPEG, PNG or WebP file. News sheets have a 20-minute reuse delay. During that window the service retains only images that still match the corresponding news item.
+
+Removed shops leave reserved slots to prevent stale clients from displaying another shop's image. Each shop image type has 512 lifetime slots. Expand the prefab URL arrays and [atlas limits](src/atlas.ts) together before reaching capacity. Preserve all existing page and slot numbers.
+
+## Local verification
+
+Use Node.js 24.12 or later in the 24.x series.
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
 npm run check
 ```
 
-คำสั่งนี้ตรวจ TypeScript ทดสอบด้วยข้อมูลสมมติ รวมถึงการล็อกใน Git ชั่วคราวและการอ่านแคชเดิม จากนั้นสร้างชุดทดสอบใน `out/` แล้วตรวจไฟล์ซ้ำ ไม่มีการติดต่อ API ร้าน ห้ามนำ `out/` ไปเผยแพร่
+The check runs the type checker and offline tests, exercises the guard in a temporary Git repository, then generates and validates fixtures in `out/`. Keep fixture output out of production.
 
-## ไฟล์สำหรับ Prefab
+## Deployment and recovery
 
-| ไฟล์ | ข้อมูล |
-|---|---|
-| [manifest.json](https://yunocat02.github.io/vrcthai-tablet-cache/manifest.json) | รุ่นข้อมูล เวลาตรวจร้าน สถานะ ข่าว และค่า revision ของภาพแต่ละแผ่น |
-| [shops.json](https://yunocat02.github.io/vrcthai-tablet-cache/shops.json) | `shops` มีชื่อ รายละเอียด แท็ก `adultOnly` สถานที่ ช่วงเวลาและตำแหน่งภาพ ส่วน `news` เก็บข่าวกับกิจกรรม |
-| [status.json](https://yunocat02.github.io/vrcthai-tablet-cache/status.json) | `items` ใช้ ID ร้านเป็นคีย์ เก็บสถานะ จำนวนคน แหล่งข้อมูลและเวลาตรวจ |
-| `atlas/logo-00.png` ถึง `logo-07.png` และ `atlas/banner-00.png` ถึง `banner-15.png` | สร้างเมื่อมีการจองช่องจริง แผ่นละ 1024 × 1024 px โลโก้ 64 ช่องหรือแบนเนอร์ 32 ช่อง |
-| `atlas/news-00.png` หรือ `atlas/news-01.png` | ภาพข่าว 32 ช่อง แสดงครั้งละหนึ่งแผ่น 1024 × 1024 px ตามตำแหน่ง `news[].image` |
-| `layout.json` | สำหรับรอบซิงก์ถัดไปเท่านั้น เก็บตำแหน่งภาพ ลายนิ้วมือ ID และ URL พร้อมเวลาตรวจล่าสุด |
+The workflow runs on `Yunocat02/vrcthai-tablet-cache` with GitHub Actions selected as the Pages source. After confirming data permissions, configure the repository variables `VRCTHAI_APPROVED=yes` and `IMAGE_HOSTS=cdn.vrcthai.com`. Publish only validated `.live-site/` output. Keep snapshots and image files out of Git and remove temporary artifacts after deployment. Monitor [Pages usage limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits) as adoption grows.
 
-ใช้ `schemaVersion: 1` ตรวจ `catalogVersion` และ `statusVersion` ให้ตรงกับ manifest ก่อนสลับชุดข้อมูล เมื่ออ่านชุดเก่าที่ไม่มี `news` ให้ใช้รายการว่าง และอ่านป้าย 18+ จากแท็กแทน `adultOnly` เวลาใน `windows` เริ่มที่สมาชิกแรกและสิ้นสุดก่อนสมาชิกที่สอง
+The `vrcth-sync-state` branch contains a single fileless commit that protects the update window. Preserve it during maintenance. For a migration, pause dispatches, wait for active jobs to finish, run `node src/migrate-guard.ts <branch> "<header>"` locally and verify the original SHA before publishing the code and state together.
 
-โหลดภาพเฉพาะหน้าที่เห็น เมื่อ revision ตรงกันใช้ภาพเดิมได้ ตำแหน่งภาพ `{page, uv: [x,y,width,height]}` เริ่มจากมุมล่างซ้าย เว้นขอบ 2 px ถ้าเป็น `null` ให้แสดงเฉพาะข้อความ ไม่มีรูปสำรอง
+If Pages acknowledges a deployment but continues serving the previous snapshot, the next jobs can report `STALE_DEPLOYMENT`. The guard retains one previous manifest checksum only when the layout, image check times and all sheet revisions are unchanged and no images were downloaded. After 15 minutes, a job may resume from that exact predecessor. It validates the complete bundle, discards the newer live-status ETag and honors the existing cooldown. Any other mismatch still stops the refresh.
 
-แบนเนอร์และภาพข่าวตัดขอบจากกึ่งกลางให้เต็มช่องโดยคงสัดส่วน ภาพข่าวสลับชื่อไฟล์เมื่อรายการเปลี่ยน เว้นอย่างน้อย 20 นาทีก่อนใช้ชื่อไฟล์เดิมซ้ำ ระหว่างรอจะแสดงข้อความข่าวใหม่และคงเฉพาะภาพที่ยังตรงกับรายการเดิม
+| Condition | Operator action |
+| --- | --- |
+| HTTP 429 | Stop the cycle and honor Retry-After. Without a server value, start at 15 minutes and double on recurrence. Allow at least 60 minutes if image checks began. |
+| `GUARD_UNFINISHED` | Verify that the previous job stopped and its cooldown expired before clearing the busy flag. Preserve the image cooldown. |
+| Persistent `STALE_DEPLOYMENT`, `CACHE_MISMATCH`, `SHEET_HASH` | Pause dispatches and verify the last published bundle and slot assignments. Restore a known matching manifest checksum only after checking image ownership, clear the ETag and preserve all cooldowns. |
+| `CATALOG_SUSPICIOUS_DROP` | Verify the source before adjusting thresholds. An empty catalog or loss of more than half the shops retains the previous version. |
+| `NEWS_*` | Check the upstream schema, publication times and image associations. Inspect the previous news timestamp for `NEWS_UNAVAILABLE`. |
+| `missing`, `deferred`, `full` | Check the image host and format, wait for the next cycle or review slot capacity respectively. |
 
-เมื่อถอดร้าน ระบบล้างภาพและสงวนเลขช่องเดิมไว้ เพื่อป้องกันผู้เล่นที่ถือแคชเก่าเห็นรูปของร้านอื่น รองรับเลขช่องสะสม 512 ช่องต่อชนิด หากใกล้เต็มให้ขยายจำนวน URL ใน Prefab และ `caps` ใน [atlas.ts](src/atlas.ts) พร้อมกัน โดยรักษาเลขหน้าและช่องเดิม
+## Data use
 
-## ดูแลการซิงก์
-
-[Workflow](.github/workflows/pages.yml) ทำงานบน `main` ของ `Yunocat02/vrcthai-tablet-cache` ตั้ง Pages ให้เผยแพร่ผ่าน GitHub Actions และกำหนด Actions variables เป็น `VRCTHAI_APPROVED=yes` กับ `IMAGE_HOSTS=cdn.vrcthai.com` หลังตรวจสิทธิ์แล้ว
-
-- ตั้งเวลาไว้ทุก 5 นาที และตรวจว่ารอบก่อนเริ่มมาแล้วอย่างน้อย 300 วินาที ถ้ายังเหลือไม่เกิน 45 วินาทีและไม่มีคำสั่งพัก จะรอแล้วตรวจสิทธิ์เริ่มงานซ้ำ [GitHub Actions อาจล่าช้าหรือข้ามรอบ](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule) เวลาบนหน้าจอจึงอาจเกิน 5 นาที
-- ตรวจรูปเมื่อ URL เปลี่ยนหรือครบ 60 นาที ใช้ Last-Modified เมื่อรองรับ จำกัด 256 URL ต่อรอบ ที่เหลือรอรอบถัดไป รูปต้นทางต้องเป็น JPEG, PNG หรือ WebP ภาพนิ่งไม่เกิน 6 MiB และ 12 ล้านพิกเซล
-- เก็บสถานะจองรอบใน `vrcth-sync-state` ซึ่งมี commit เดียวและไม่มีไฟล์ ห้ามลบหรือรีเซ็ต หากต้องย้ายจาก branch เดิม ให้พัก workflow รอจนไม่มีงานค้าง แล้วใช้ `node src/migrate-guard.ts <branch> "<header>"` ตรวจต้นทางและเตรียม commit ใหม่ในเครื่อง ตรวจ SHA ต้นทางซ้ำก่อนเผยแพร่รหัสและสถานะพร้อมกัน
-- เผยแพร่เฉพาะ `.live-site/` ที่ผ่านการตรวจแล้ว ลบ artifact ชั่วคราวหลังจบงาน ไม่ commit ข้อมูลร้านหรือภาพจริง ตรวจ [งบรับส่งข้อมูลของ Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits) เมื่อจำนวน World เพิ่มขึ้น
-
-| อาการ | การแก้ไข |
-|---|---|
-| HTTP 429 | หยุดตาม Retry-After หากไม่มีให้เริ่มพัก 15 นาที เพิ่มเป็นสองเท่าเมื่อเกิดซ้ำ หากเริ่มตรวจรูปแล้วจะพักอย่างน้อย 60 นาที |
-| `GUARD_UNFINISHED` | ตรวจว่างานเก่าหยุดจริงและพ้นช่วงพักของต้นทางแล้ว ก่อนแก้ `busy` รักษาเวลาพักเดิมและเผื่อเวลารูปที่โหลดไปแล้ว |
-| `STALE_DEPLOYMENT`, `CACHE_MISMATCH`, `SHEET_HASH` | รอ CDN ให้ตรงรุ่น ถ้าเผยแพร่ล้มเหลวให้พัก workflow ตรวจชุดล่าสุดที่ใช้ได้ คืน `manifestHash` ตาม SHA-256 ของ manifest ที่ parse แล้ว stringify ล้าง ETag คงเวลาเริ่มและช่วงพักเดิม ห้ามเริ่มผังภาพใหม่ |
-| `CATALOG_SUSPICIOUS_DROP` | ตรวจต้นทางก่อนเปลี่ยนเกณฑ์ ระบบคงชุดเดิมหากร้านหายทั้งหมดหรือลดลงเกินครึ่ง |
-| `NEWS_*` | ตรวจโครงสร้างต้นทาง เวลาเผยแพร่ และการจับคู่ภาพกับรายการข่าว หากพบ `NEWS_UNAVAILABLE` ให้ดู `newsCheckedAt` ของชุดเดิม |
-| `missing`, `deferred`, `full` | ตรวจโดเมนและชนิดภาพ รอคิวรอบถัดไป หรือตรวจจำนวนช่องที่เหลือตามลำดับ |
-
-## เงื่อนไขการใช้
-
-โครงการชุมชนอิสระ ไม่ใช่ผลิตภัณฑ์ทางการของ VRCTHAI ต้องแสดง **ข้อมูลร้านจาก VRCTHAI (vrcthai.com)** ชัดเจนตลอดเวลา แจก Prefab ฟรีเท่านั้น ใช้ใน World เชิงพาณิชย์ได้ ห้ามขายต่อ Prefab หรือข้อมูล ห้ามสะสมฐานข้อมูลภายนอกและเก็บข้อมูลส่วนบุคคลของผู้เล่น ดู [คู่มือ VRCTHAI](https://vrcthai.com/guide) และ [เอกสาร API](https://api.vrcthai.com/docs)
+This independent community project uses data supplied by [VRCTHAI](https://vrcthai.com/guide). Keep the source credit or shop endpoint visible in the prefab. Commercial worlds may use the prefab. Distribution must remain free. Reselling the prefab or API data, archiving shop records externally and collecting player information are prohibited.
