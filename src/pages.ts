@@ -56,7 +56,8 @@ export async function sync(){
       return https(source,{max:6*1024*1024,headers:modified?{'If-Modified-Since':modified}:{}})
     },
     stage:bundle=>stage(bundle,'live'),
-    pagesRefresh
+    pagesRefresh,
+    warn:(code,text)=>console.log('::warning title='+code+'::'+text)
   })
   const {status,...summary}=result
   if(status)await writeFile(STATUS_FILE,JSON.stringify(status))
