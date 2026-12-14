@@ -15,7 +15,9 @@ async function main(){
 }
 main().catch(error=>{
   const code=error instanceof Error&&/^[A-Z0-9_]{1,64}$/.test(error.message)?error.message:
-    error instanceof SyntaxError?'UPSTREAM_JSON':'CACHE_FAILED'
+    error instanceof SyntaxError?'BAD_JSON':'CACHE_FAILED'
   console.error(code)
+  // The annotation title carries the code, so the run summary and the watchdog can show it.
+  if(process.env.GITHUB_ACTIONS==='true')console.log('::error title='+code+'::The sync stopped with '+code+'.')
   process.exitCode=1
 })

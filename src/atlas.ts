@@ -17,6 +17,17 @@ export class RateLimit extends Error{
   retryAfter?:string
   constructor(retryAfter?:string){super('RATE_LIMIT');this.retryAfter=retryAfter}
 }
+// Failures that may pass on their own: worth one more try, or keeping old data until later.
+export function isTransient(error:unknown){
+  return error instanceof Error&&!(error instanceof RateLimit)&&
+    /^(UPSTREAM_TIMEOUT|NETWORK_[A-Z_]+|HTTP_5\d\d)$/.test(error.message)
+}
+// The request never reached the server, so another try is not a second fetch. api.vrcthai.com
+// allows one fetch per 5 minutes: a timeout or an HTTP error means it already counted one.
+export function unsent(error:unknown){
+  return error instanceof Error&&
+    /^NETWORK_(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|CONNECT_TIMEOUT)$/.test(error.message)
+}
 
 function rect(kind:Kind,slot:number){
   const w=kind==='logo'?128:256, h=128
@@ -72,7 +83,8 @@ async function render(kind:Kind,page:number,changes:Pixels,prior?:Buffer){
   return sharp(pixels,{raw}).png({compressionLevel:9,adaptiveFiltering:true}).toBuffer()
 }
 
-export async function buildAtlas(sources:Source[],now:number,load:LoadImage,previous?:Atlas,news?:NewsArt){
+// more() returning false stops new downloads. The rest stay due and run next time.
+export async function buildAtlas(sources:Source[],now:number,load:LoadImage,previous?:Atlas,news?:NewsArt,more=()=>true){
   const result:Atlas={sheets:[],pages:new Map(),indexes:{logo:{next:0,entries:{}},banner:{next:0,entries:{}}}}
   const pending=new Map<string,Task>()
   const changes:Record<Kind,Pixels>={logo:new Map(),banner:new Map()}
@@ -155,6 +167,7 @@ export async function buildAtlas(sources:Source[],now:number,load:LoadImage,prev
   }
   // Request each changed URL once, even when shared by multiple shops or image kinds.
   for(const {url,urlHash,updates} of [...pending.values()].sort((a,b)=>a.due-b.due).slice(0,requestBudget)){
+    if(!more())break
     const validator=updates[0].entry.modified
     const conditional=updates.every(({kind,entry})=>entry.present&&entry.modified===validator&&
       (kind!=='banner'||entry.cover==='original'))?validator:undefined
@@ -176,6 +189,8 @@ export async function buildAtlas(sources:Source[],now:number,load:LoadImage,prev
       }
     }catch(error){
       if(error instanceof RateLimit)throw error
+      // A host that is briefly down or slow must not blank an image tablets already show.
+      if(isTransient(error)||error instanceof Error&&error.message==='RUN_DEADLINE')unchanged=true
       decoded.clear()
     }
     for(const {kind,entry,news:isNews} of updates){
