@@ -142,6 +142,25 @@ test('NET-02 manifest, atlas and public file contracts reject crossed revisions'
   bundle.status.catalogVersion='newer'
   await assert.rejects(validate(bundle),/CATALOG_VERSION/)
 })
+test('DATA-03 bundle validation keeps community links off 18+ venues and checks world lists',async()=>{
+  const src=normalize(demoRows(),demoTime)
+  const {atlas}=await buildAtlas(src,demoTime,demoImage)
+  const shop=src[0].shop
+  assert.deepEqual(src[1].shop.worlds,['Demo District 2','Demo Annex'])
+  shop.discord='https://discord.gg/Abc123'
+  shop.group='grp_0a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d'
+  await validate(createBundle(src,atlas,demoTime,demoTime))
+  shop.adultOnly=true
+  await assert.rejects(validate(createBundle(src,atlas,demoTime,demoTime)),/SHOP_DISCORD/)
+  delete shop.discord
+  await assert.rejects(validate(createBundle(src,atlas,demoTime,demoTime)),/SHOP_GROUP/)
+  shop.adultOnly=false
+  shop.discord='https://discord.gg/bad code'
+  await assert.rejects(validate(createBundle(src,atlas,demoTime,demoTime)),/SHOP_DISCORD/)
+  delete shop.discord
+  shop.worlds=['Elsewhere','Annex']
+  await assert.rejects(validate(createBundle(src,atlas,demoTime,demoTime)),/SHOP_WORLDS/)
+})
 test('Network policy blocks non-public addresses and non-allowlisted origins',()=>{
   for(const ip of ['127.0.0.1','169.254.169.254','192.168.1.2','::1','::ffff:10.1.2.3'])assert.equal(publicIp(ip),false)
   const hosts=['media.example.org']

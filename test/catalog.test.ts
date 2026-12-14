@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {expand,mergeLive,normalize,paginate,reuseLive,type StatusFile} from '../src/catalog.ts'
+import {expand,mergeLive,normalize,paginate,reuseLive,thaiBreaks,thaiCompounds,type StatusFile} from '../src/catalog.ts'
 import {demoRows,demoTime} from '../src/fixture.ts'
 
 const date=(v:string)=>Date.parse(v+'+07:00')/1000
@@ -43,6 +43,30 @@ test('DATA-02 strips markup, secrets and unknown fields, keeps valid Thai and se
   assert.doesNotMatch(JSON.stringify(src.map(t=>t.shop)),/secret|private|demo:|<|>/)
   row.shop_info.description_mode='disabled'
   assert.equal(normalize([row],demoTime)[0].shop.description,'')
+})
+test('DATA-03 publishes canonical community links for all-ages shops only',()=>{
+  const group='grp_0a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d'
+  const row=(id:number,info:Record<string,unknown>,extra:Record<string,unknown>={})=>({
+    ...sample(id),...extra,shop_info:{...sample(id).shop_info,...info}})
+  const src=normalize([
+    row(1,{discord_invite:'https://discord.com/invite/Abc-123/',group_id:group},
+      {locations:[{location_name:'Main'},{location_name:'Main'},{location_name:'Annex'}]}),
+    row(2,{discord_invite:'https://discord.gg/Abc123',group_id:group},{tags:[{tag_name:'NSFW'}]}),
+    row(3,{discord_invite:'https://evil.example/discord.gg/x',group_id:'grp_nope'}),
+    row(4,{discord_invite:'https://discord.gg/Dup123',group_id:group}),
+    row(4,{},{tags:[{tag_name:'18+'}]})
+  ],demoTime)
+  const shop=(id:string)=>src.find(s=>s.shop.id===id)!.shop
+  assert.equal(shop('1').discord,'https://discord.gg/Abc-123')
+  assert.equal(shop('1').group,group)
+  assert.deepEqual(shop('1').worlds,['Main','Annex'])
+  assert.equal(shop('1').location,'Main')
+  for(const id of ['2','3','4']){
+    assert.equal(shop(id).discord,undefined)
+    assert.equal(shop(id).group,undefined)
+    assert.equal(shop(id).worlds,undefined)
+  }
+  assert.equal(shop('4').adultOnly,true)
 })
 const weekly={schedule_type:'WEEKLY',is_active:true,schedule_value:'Friday',open_time:'22:00',close_time:'02:00'}
 test('TIME-01 Friday-to-Saturday [start,end) in GMT+7 and seven days plus next',()=>{
@@ -102,4 +126,20 @@ test('TIME-02 source age is preserved at 900 seconds and expires at 901 even aft
       assert.equal(fresh[0].status.checkedAt,expected==='open'?first.checkedAt:now)
     }
   }
+})
+test('DATA-04 marks Thai word boundaries so readers can break lines between words',()=>{
+  const text='ยินดีต้อนรับสู่ร้าน Mofumix Cafe ทุกคน'
+  const marked=thaiBreaks(text)
+  assert.equal(marked.replace(/\u200B/g,''),text)
+  assert.ok(marked.split('\u200B').length>=4)
+  assert.ok(!/\u200B[ A-Za-z]|[ A-Za-z]\u200B/.test(marked))
+  for(const word of ['ความสุข','การเดินทาง','ทำความรู้จัก'])assert.ok(!thaiBreaks('เพื่อ'+word+'ของทุกคน').includes(word.slice(0,word.startsWith('การ')?3:word.indexOf('ความ')+4)+'\u200B'))
+  for(const word of thaiCompounds)assert.ok(thaiBreaks('มา'+word+'กันนะ').includes(word),word)
+  assert.equal(thaiBreaks('Plain English only'),'')
+  assert.equal(thaiBreaks(''),'')
+  const row={...sample(1),shop_info:{...sample(1).shop_info,description_mode:'custom',custom_description:text}}
+  const [entry]=normalize([row],demoTime)
+  assert.equal(entry.shop.description,text)
+  assert.equal(entry.shop.descriptionWrap,marked)
+  assert.equal(normalize([sample(2)],demoTime)[0].shop.descriptionWrap,undefined)
 })

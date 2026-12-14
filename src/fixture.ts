@@ -18,7 +18,7 @@ export function demoRows(){
         custom_description:'ร้านสมมติสำหรับสาธิตการใช้งาน · Fictional demo venue',
         is_archived:false,shop_logo_url:'demo:logo/'+i,shop_promote_url:i!==11?'demo:banner/'+i:null},
       is_open:i%4===0,occupants:i%4===0?12+i:0,
-      locations:[{location_name:'Demo District '+(1+i%3)}],
+      locations:[{location_name:'Demo District '+(1+i%3)},...(i===1?[{location_name:'Demo Annex'}]:[])],
       tags:[{tag_name:['Music','Cafe','Art','Lounge'][i%4]},{tag_name:['เพลงสด','คาเฟ่','ศิลปะ','พักผ่อน'][i%4]}],
       schedules:i===11?[]:[{
         is_active:true,schedule_type:'WEEKLY',schedule_value:'Saturday',
