@@ -18,6 +18,7 @@ jobs:
       ready: ${{ steps.sync.outputs.ready }}
       artifact: ${{ steps.pack.outputs.artifact_id }}
       manifest: ${{ steps.digest.outputs.sha }}
+      version: ${{ steps.digest.outputs.version }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -52,7 +53,10 @@ jobs:
         run: cp site/index.html .live-site/index.html
       - id: digest
         if: steps.sync.outputs.ready == 'true'
-        run: echo "sha=$(sha256sum .live-site/manifest.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        # The guard state commit this run just pushed: a real commit, new on every run.
+        run: |
+          echo "sha=$(sha256sum .live-site/manifest.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "version=$(git ls-remote origin refs/heads/vrcth-sync-state | cut -f1)" >> "$GITHUB_OUTPUT"
       - id: pack
         if: steps.sync.outputs.ready == 'true'
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
@@ -63,59 +67,74 @@ jobs:
     if: needs.prepare.outputs.ready == 'true'
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 22
     permissions:
       pages: write
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.publish.outputs.page_url }}
+      url: ${{ steps.publish.outputs.page_url || steps.fallback.outputs.page_url }}
     steps:
       # Same API calls as actions/deploy-pages, with one difference: deploy-pages always uses
       # the commit SHA as pages_build_version, and that value is also the deployment's ID.
       # Every scheduled run deploys the same commit, so Pages saw duplicate versions, the
       # status check could read an older deployment and report success at once, and the
-      # new files often never went live. The API expects a unique version per deployment.
+      # new files often never went live. The API expects a unique version per deployment,
+      # and refused (404) one that was not a commit, so use the guard state commit this run
+      # pushed. If anything here fails, the next step deploys with deploy-pages as before.
       - id: publish
         name: Deploy to Pages with a unique build version
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ needs.prepare.outputs.artifact }}
-          BUILD_VERSION: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          BUILD_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]] || { echo "::error::No Pages artifact id from prepare"; exit 1; }
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]] || { echo "::warning::No Pages artifact id from prepare"; exit 1; }
+          [[ "$BUILD_VERSION" =~ ^[0-9a-f]{40}$ ]] || { echo "::warning::No guard state commit from prepare"; exit 1; }
+          # Fetched and masked in this shell, never inside $( ), so the runner sees the mask
+          # command and the token never ends up in captured output.
           oidc=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)
           echo "::add-mask::$oidc"
           jq -n --argjson a "$ARTIFACT_ID" --arg v "$BUILD_VERSION" --arg t "$oidc" \
             '{artifact_id:$a,pages_build_version:$v,oidc_token:$t}' > "$RUNNER_TEMP/deploy.json"
-          dep=$(gh api --method POST "/repos/$GITHUB_REPOSITORY/pages/deployments" --input "$RUNNER_TEMP/deploy.json")
+          if ! dep=$(gh api --method POST "/repos/$GITHUB_REPOSITORY/pages/deployments" --input "$RUNNER_TEMP/deploy.json" 2>"$RUNNER_TEMP/deploy.err"); then
+            rm -f "$RUNNER_TEMP/deploy.json"
+            echo "::warning title=PAGES_VERSION_REFUSED::Pages refused build version $BUILD_VERSION: $(tr '\n' ' ' < "$RUNNER_TEMP/deploy.err") $(tr '\n' ' ' <<<"$dep" | head -c 300)"
+            exit 1
+          fi
           rm -f "$RUNNER_TEMP/deploy.json"
           id=$(jq -r 'if .id then (.id|tostring) else (.status_url|split("/")|last) end' <<<"$dep")
           echo "page_url=$(jq -r .page_url <<<"$dep")" >> "$GITHUB_OUTPUT"
           echo "Created Pages deployment $id for build $BUILD_VERSION"
-          # Pages times deployments out after 10 minutes.
           st=unknown
-          for i in $(seq 1 60); do
+          for i in $(seq 1 36); do
             st=$(gh api "/repos/$GITHUB_REPOSITORY/pages/deployments/$id" --jq .status || echo unknown_status)
             case "$st" in
               succeed) echo "Pages reported success after about $((i*10)) s"; exit 0 ;;
               deployment_failed|deployment_perms_error|deployment_content_failed|deployment_cancelled|deployment_lost)
-                echo "::error::Pages deployment ended with $st"; exit 1 ;;
+                echo "::warning::Pages deployment ended with $st"; exit 1 ;;
               *) echo "Status: $st" ;;
             esac
             sleep 10
           done
-          echo "::error::Pages deployment still $st after 10 minutes"
+          echo "::warning::Pages deployment still $st after 6 minutes"
           gh api --method POST "/repos/$GITHUB_REPOSITORY/pages/deployments/$id/cancel" --silent || true
           exit 1
+      - id: fallback
+        name: Deploy with deploy-pages instead
+        if: steps.publish.outcome == 'failure'
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+        with:
+          timeout: 600000
       # Pages can report success and keep serving older files. Measure when clients actually
       # see this deployment. Bounded so the next six-minute cycle, which also writes the
       # Gist, is not held back. A miss is reported, and the next run recovers on its own.
       - name: Check the deployment is live
         env:
           EXPECTED: ${{ needs.prepare.outputs.manifest }}
-          PAGE: ${{ steps.publish.outputs.page_url }}
+          PAGE: ${{ steps.publish.outputs.page_url || steps.fallback.outputs.page_url }}
         run: |
           [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]] || { echo "::warning::No manifest digest from prepare"; exit 0; }
           url="${PAGE%/}/manifest.json"
