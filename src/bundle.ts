@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import sharp from 'sharp'
-import {check,hash,idOf,kinds,newsFor,parseNews,visibleNews,type Catalog,type News,type Source,type StatusFile} from './catalog.ts'
+import {check,groupPattern,hash,idOf,invitePattern,kinds,newsFor,parseNews,visibleNews,type Catalog,type News,type Source,type StatusFile} from './catalog.ts'
 import {keyFor,tile,newsTile,pageName,perPage,caps,type Atlas,type Sheet} from './atlas.ts'
 
 export type Manifest={
@@ -45,6 +45,13 @@ export async function validate(bundle:Bundle) {
     check(str(r.name,96)&&r.name&&str(r.slug,96)&&str(r.description,480)&&str(r.location,120),'SHOP_TEXT')
     check(Array.isArray(r.tags)&&r.tags.length<=12&&r.tags.every(t=>str(t,32)),'TAGS')
     check(legacy||typeof r.adultOnly==='boolean','AGE_FLAG')
+    // Optional community fields. Absent in feeds published before they existed.
+    check(r.discord===undefined||!r.adultOnly&&typeof r.discord==='string'&&invitePattern.test(r.discord),'SHOP_DISCORD')
+    check(r.group===undefined||!r.adultOnly&&typeof r.group==='string'&&groupPattern.test(r.group),'SHOP_GROUP')
+    check(r.worlds===undefined||Array.isArray(r.worlds)&&r.worlds.length>=2&&r.worlds.length<=4&&
+      r.worlds.every(w=>str(w,120)&&w!=='')&&new Set(r.worlds).size===r.worlds.length&&r.worlds[0]===r.location,'SHOP_WORLDS')
+    check(r.descriptionWrap===undefined||typeof r.descriptionWrap==='string'&&r.descriptionWrap.length<=960&&
+      r.descriptionWrap!==r.description&&r.descriptionWrap.replace(/\u200B/g,'')===r.description,'SHOP_WRAP')
     check(Array.isArray(r.windows)&&r.windows.length<=128&&r.windows.every(w=>Array.isArray(w)&&w.length===2&&w.every(stamp)&&w[1]>w[0]&&w[1]-w[0]<86400),'WINDOW')
     const state=s.items[r.id]
     check(state&&['open','closed','unknown'].includes(state.state)&&stamp(state.checkedAt)&&

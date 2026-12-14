@@ -6,7 +6,13 @@ export type Tile = {page:number, uv: [number,number,number,number]}
 export type Shop = {
   id:string, name:string, slug:string, description:string, location:string, tags:string[],
   adultOnly?:boolean,
-  windows: [number, number][], scheduleUnknown:boolean, logo:Tile|null, banner:Tile|null
+  windows: [number, number][], scheduleUnknown:boolean, logo:Tile|null, banner:Tile|null,
+  // Community contacts from the shop profile. Never published for 18+ venues.
+  discord?:string, group?:string,
+  // All world names when a shop lists more than one. The first is always `location`.
+  worlds?:string[],
+  // The description with U+200B between Thai words, so readers can break lines there.
+  descriptionWrap?:string
 }
 export type Status = {
   state:'open'|'closed'|'unknown', occupants:number|null, checkedAt:number, source:'catalog'|'live'
@@ -39,6 +45,38 @@ export function safeText(v:unknown,limit:number) {
   // Shop copy must stay display-only. Exclude URLs, emails, handles and platform identifiers.
   const t=clean(v,limit*4)
   return clean(t.replace(/(?:https?:\/\/|www\.|discord\.gg\/|(?:usr|grp|wrld)_[\w-]+|\S*@)\S*/gi,''),limit)
+}
+// Thai has no spaces between words and uGUI breaks lines only at spaces. Mark each
+// boundary between two Thai words with U+200B; readers that ignore the field lose nothing.
+const thaiWords=new Intl.Segmenter('th',{granularity:'word'})
+// Prefixes that form one word with what follows (ความ|สุข, ทำความ|รู้จัก, การ|เดินทาง)
+// never end a line. A word that merely ends in การ, like ต้องการ, still may.
+const thaiPrefix=(segment:string)=>segment==='การ'||segment.endsWith('ความ')
+// Compounds the segmenter splits but a reader sees as one word.
+export const thaiCompounds=['เหนื่อยล้า','เป็นกันเอง','เลิกเรียน','เลิกงาน']
+export function thaiBreaks(text:string){
+  if(!/[\u0E01-\u0E5B]/.test(text))return ''
+  const inside=new Set<number>()
+  for(const word of thaiCompounds)
+    for(let at=text.indexOf(word);at>=0;at=text.indexOf(word,at+1))
+      for(let k=at+1;k<at+word.length;k++)inside.add(k)
+  let out='',prev=''
+  for(const {segment,index} of thaiWords.segment(text)){
+    if(/[\u0E01-\u0E5B]$/.test(prev)&&/^[\u0E01-\u0E5B]/.test(segment)&&!thaiPrefix(prev)&&!inside.has(index))out+='\u200B'
+    out+=segment;prev=segment
+  }
+  return out===text?'':out
+}
+// Only canonical invite and group identifiers pass. Anything else is dropped, never rewritten.
+export function discordInvite(v:unknown){
+  if(typeof v!=='string'||v.length>200)return ''
+  const m=/^https?:\/\/(?:www\.)?(?:discord\.gg|discord(?:app)?\.com\/invite)\/([A-Za-z0-9-]{2,32})\/?$/i.exec(v.trim())
+  return m?'https://discord.gg/'+m[1]:''
+}
+export const groupPattern=/^grp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+export const invitePattern=/^https:\/\/discord\.gg\/[A-Za-z0-9-]{2,32}$/
+export function groupId(v:unknown){
+  return typeof v==='string'&&groupPattern.test(v)?v:''
 }
 const DAY=86400, GMT7=7*3600
 const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']
@@ -127,15 +165,25 @@ export function normalize(rows:unknown[], now:number, previousCount=0){
     const prior=byId.get(id)
     if(prior){
       prior.shop.adultOnly ||= adultOnly
+      if(prior.shop.adultOnly){delete prior.shop.discord;delete prior.shop.group}
       if(prior.status.state!==s.state) prior.status.state='unknown'
       if(prior.status.occupants!==s.occupants) prior.status.occupants=null
       continue
     }
-    const location=list(row.locations).filter(dict).map(t=>safeText(t.location_name,120)).find(Boolean)||''
+    const worlds=[...new Set(list(row.locations).filter(dict).map(t=>safeText(t.location_name,120)).filter(Boolean))].slice(0,4)
+    const location=worlds[0]||''
     const description=String(info.description_mode).toLowerCase()==='custom'?safeText(info.custom_description,480):''
     const {once,...schedule}=expand(row.schedules,now)
     const shop:Shop={id,name,slug:safeText(info.slug,96),description,location,adultOnly,
       tags:[...new Set(tags)].sort().slice(0,12),...schedule,logo:null,banner:null}
+    if(!adultOnly){
+      const discord=discordInvite(info.discord_invite),group=groupId(info.group_id)
+      if(discord)shop.discord=discord
+      if(group)shop.group=group
+    }
+    if(worlds.length>1)shop.worlds=worlds
+    const descriptionWrap=thaiBreaks(description)
+    if(descriptionWrap)shop.descriptionWrap=descriptionWrap
     byId.set(id,{shop,once,status:s,images:{logo:image(info.shop_logo_url),banner:image(info.shop_promote_url)}})
   }
   for(const id of excluded)byId.delete(id)
