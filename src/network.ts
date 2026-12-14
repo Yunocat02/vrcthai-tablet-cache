@@ -15,12 +15,23 @@ export function checkImage(url:string,hosts:string[]){
 export function publicIp(ip:string){
   return ipaddr.process(ip).range()==='unicast'
 }
-type Options={headers?:Record<string,string>,body?:string,max?:number}
+type Options={headers?:Record<string,string>,body?:string,max?:number,timeout?:number}
+// api.vrcthai.com answers in about 2 s but can take 10-15 s more to send a 70 KB page.
+// The limit covers the whole download, so it must allow for that slow body.
+export const TIMEOUT_MS=60_000
+// Give timeouts and socket errors a short code so the log says what went wrong.
+export function networkError(error:unknown){
+  const e=error as {name?:unknown,code?:unknown}|null
+  if(e&&(e.name==='AbortError'||e.name==='TimeoutError'))return new Error('UPSTREAM_TIMEOUT')
+  if(e&&typeof e.code==='string'&&/^E[A-Z]{2,30}$/.test(e.code))return new Error('NETWORK_'+e.code)
+  return error
+}
 export function https(url:URL,opt:Options={}){
   const max=opt.max??4*1024*1024
-  return new Promise<{status:number,body:Buffer,etag?:string,modified?:string}>((resolve,reject)=>{
+  return new Promise<{status:number,body:Buffer,etag?:string,modified?:string}>((resolve,fail)=>{
+    const reject=(error:unknown)=>fail(networkError(error))
     const req=request(url,{
-      method:opt.body?'PATCH':'GET',agent:false,family:4,signal:AbortSignal.timeout(12_000),
+      method:opt.body?'PATCH':'GET',agent:false,family:4,signal:AbortSignal.timeout(opt.timeout??TIMEOUT_MS),
       headers:{'User-Agent':'Yunocat-VRC-Thai-Tablet/1',...opt.headers},
       // Resolve once and use this same address for the connection, without redirects.
       lookup(host,_options,callback){

@@ -14,7 +14,8 @@ async function main(){
   console.log({offline:true,command,shops:bundle.catalog.shops.length,atlases:bundle.atlas.pages.size,bytes})
 }
 main().catch(error=>{
-  const code=error instanceof Error&&/^[A-Z0-9_]{1,64}$/.test(error.message)?error.message:'CACHE_FAILED'
+  const code=error instanceof Error&&/^[A-Z0-9_]{1,64}$/.test(error.message)?error.message:
+    error instanceof SyntaxError?'UPSTREAM_JSON':'CACHE_FAILED'
   console.error(code)
   process.exitCode=1
 })
