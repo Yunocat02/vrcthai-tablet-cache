@@ -47,7 +47,10 @@ jobs:
           if [ -z "$GH_TOKEN" ]; then echo "::warning::GIST_TOKEN secret is not set. Skipping the Gist."; exit 0; fi
           [[ "$GIST_ID" =~ ^[0-9a-f]{20,40}$ ]] || { echo "::error::GIST_ID is not a Gist id"; exit 1; }
           jq -n --rawfile c .status-gist.json '{files:{"status.json":{content:$c}}}' > .gist-body.json
-          gh api --method PATCH "/gists/$GIST_ID" --input .gist-body.json --silent
+          if ! gh api --method PATCH "/gists/$GIST_ID" --input .gist-body.json --silent; then
+            echo "::warning title=GIST_UPDATE_FAILED::The Gist was not updated. The GIST_TOKEN secret may have expired."
+            exit 1
+          fi
           echo "Gist status.json updated"
       - if: steps.sync.outputs.ready == 'true'
         run: cp site/index.html .live-site/index.html

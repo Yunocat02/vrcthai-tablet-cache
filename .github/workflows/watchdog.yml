@@ -1,0 +1,38 @@
+name: VRCTH watchdog
+# Every 15 minutes: is the mirror fresh, are runs passing, is the Gist token still valid?
+# Keeps one issue open while something needs attention and closes it after recovery.
+# If no refresh run started for 20 minutes (the Cloudflare trigger is down), it starts one.
+on:
+  schedule:
+    - cron: '4,19,34,49 * * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: vrcthai-watchdog
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # Turning VRCTHAI_APPROVED off stops the watchdog too, so it never restarts refreshes.
+    if: github.repository == 'Yunocat02/vrcthai-tablet-cache' && vars.VRCTHAI_APPROVED == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+      issues: write
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24.22.0'
+          package-manager-cache: false
+      # Built-in modules only: no npm install needed.
+      - run: node src/watchdog.ts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GIST_ID: ${{ vars.GIST_ID }}
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}

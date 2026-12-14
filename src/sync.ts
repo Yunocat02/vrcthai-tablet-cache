@@ -26,6 +26,9 @@ export type Runner={
   pagesRefresh?:number
   // Reports a recovered problem. pages.ts turns it into a workflow warning; tests stay quiet.
   warn?:(code:string,text:string)=>void
+  // Seconds after the run starts when new image downloads stop. The rest wait for the next run,
+  // so a slow image host cannot push the job past its time limit with the guard reserved.
+  imageBudget?:number
 }
 // Fast-lane status for the Gist: Pages status.json plus its check time.
 export type LiveStatus=Bundle['status']&{statusCheckedAt:number}
@@ -39,19 +42,33 @@ export function timeToRetry(raw:string|undefined,now:number,strikes:number) {
   const parsed=Date.parse(raw)
   return Number.isFinite(parsed)&&parsed>now*1000?Math.ceil(parsed/1000):fallback
 }
-export function canStart(g:Guard,now:number){
+// A reservation this old belongs to a run that is gone: cancelled, timed out, or lost with its
+// runner. It never needs to be cleared by hand. 60 minutes is far beyond the 20-minute job limit
+// and matches the image cooldown, the longest one a dead run may have failed to save (only an
+// explicit Retry-After can be longer).
+export const LEASE=3600
+export function validGuard(g:Guard){
   check(g&&typeof g.busy==='boolean'&&typeof g.manifestHash==='string'&&typeof g.etag==='string'&&
     [g.lastStart,g.blockedUntil,g.strikes].every(n=>Number.isSafeInteger(n)&&n>=0)&&
     (!g.manifestHash||/^[0-9a-f]{64}$/.test(g.manifestHash))&&
     (g.previousHash===undefined||(typeof g.previousHash==='string'&&/^[0-9a-f]{64}$/.test(g.previousHash)&&
       !!g.manifestHash&&g.manifestHash!==g.previousHash))&&
     (!g.etag||/^(W\/)?"[\w.-]{1,128}"$/.test(g.etag)),'GUARD_MISSING_OR_INVALID')
-  check(!g.busy,'GUARD_UNFINISHED')
+}
+export function canStart(g:Guard,now:number){
+  validGuard(g)
+  if(g.busy&&now<g.lastStart+LEASE)return false
   return now>=Math.max(g.lastStart+300,g.blockedUntil)
 }
 export async function run(r:Runner){
+  const runStart=r.now()
   let g=await r.read()
-  if(!canStart(g,r.now()))return {ready:false,status:undefined as LiveStatus|undefined}
+  const warn=r.warn??(code=>console.warn(code))
+  if(!canStart(g,r.now())){
+    if(g.busy)warn('GUARD_BUSY','A previous run did not finish. Waiting until its reservation expires.')
+    return {ready:false,status:undefined as LiveStatus|undefined}
+  }
+  if(g.busy)warn('GUARD_LEASE_EXPIRED','A previous run stopped without finishing. Its reservation expired, so this run continues.')
   let prev:Bundle|undefined
   if(g.manifestHash){
     try{prev=await r.restore(g.manifestHash)}
@@ -63,7 +80,6 @@ export async function run(r:Runner){
       if(!(error instanceof Error)||error.message!=='STALE_DEPLOYMENT')throw error
       prev=await r.restore()
       g={...g,manifestHash:hash(prev.manifest),previousHash:undefined,etag:''}
-      const warn=r.warn??(code=>console.warn(code))
       warn('RESUMING_FROM_SERVED_DEPLOYMENT',
         'Pages did not publish the previous deployment. Continuing from the deployment it serves.')
     }
@@ -112,7 +128,8 @@ export async function run(r:Runner){
       }
     }
     startedImages=true
-    const built=await buildAtlas(src,r.now(),r.image,prev?.atlas,news)
+    const stopImages=runStart+(r.imageBudget??Number.MAX_SAFE_INTEGER)
+    const built=await buildAtlas(src,r.now(),r.image,prev?.atlas,news,()=>r.now()<stopImages)
     metrics=built.metrics
     result=createBundle(src,built.atlas,checked,statusCheckedAt,news.items,newsCheckedAt)
     await validate(result)

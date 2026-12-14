@@ -12,13 +12,23 @@ The single-writer guard enforces at least 300 seconds between source refreshes. 
 
 Each cycle reads all pages of [shops](https://api.vrcthai.com/shops) in batches of 50, deduplicates by shop ID and excludes archived entries. The service checks [live status](https://api.vrcthai.com/shops/live-status) using ETags when available and reads [community news](https://api.vrcthai.com/vrchat/news) once per cycle.
 
+### Failure handling
+
+A failed run never deploys and never changes what Pages or the Gist serve: tablets keep the last good data and show it as Stale once it is 15 minutes old. One missed run goes unnoticed; two in a row show Stale until the next good run.
+
+- **Slow or failing requests.** Each request may take 60 seconds in total and 20 seconds without receiving data (images: 30 and 15). The service can take 15 seconds to send one page. The source allows one fetch per 5 minutes, so a catalog request gets one more try after 5 seconds only when the first never reached the server (DNS failure, connection refused, or no connection within the limit). A timeout or HTTP error means the server already counted a fetch, so the next scheduled run tries again instead. Restoring from Pages (our own site) gets one more try for any failure that may pass on its own. There is never a retry after HTTP 429 or a rejected answer. Live status and news fall back to the last good data instead.
+- **Images.** A briefly unreachable image host keeps the image tablets already show. New image downloads stop 10 minutes into a run and the rest follow on the next run. Every request ends within 14 minutes of the start (`RUN_DEADLINE`), so a job always finishes inside its 20-minute limit and releases the guard itself.
+- **Interrupted runs.** A run that is cancelled, times out or loses its runner leaves the guard reserved. Runs skip with `GUARD_BUSY` meanwhile. After 60 minutes (far longer than any job can run, and as long as the image cooldown a dead run may not have saved) the next run treats the reservation as expired, logs `GUARD_LEASE_EXPIRED` and continues. Nobody needs to clear it by hand. Git commands that reach GitHub get one more try.
+- **Error codes.** A failed run shows its code as an annotation on the run, for example `UPSTREAM_TIMEOUT`, `NETWORK_ECONNRESET`, `HTTP_503`, `TLS_FAILED`, `BAD_JSON`, `RUN_DEADLINE` or `GUARD_GIT_FAILED`.
+- **Watchdog.** [watchdog.yml](.github/workflows/watchdog.yml) checks every 15 minutes. It keeps one issue, *Tablet mirror needs attention*, open while any of these hold: the Pages shop list (`catalogCheckedAt`) or the Gist status is over 20 minutes old (about three missed runs), the last three runs failed, the `GIST_TOKEN` secret expires within 14 days or is refused, or the Cloudflare trigger started no run for 20 minutes. In that last case it also starts a refresh run on every check, as a backup, until the trigger is back. A closed alert reopens if problems return within a day. It closes the issue once everything is healthy. Watch the repository's issues to get these by email. GitHub disables scheduled workflows after 60 days without repository activity; re-enable it on the Actions page if that happens.
+
 ### Two lanes
 
 Every cycle still runs as the single writer, but it deploys Pages only when it has to:
 
 | Lane | Content | Where | When |
 |---|---|---|---|
-| Slow | `manifest.json`, `shops.json`, `status.json`, atlases | GitHub Pages | Shops, news or images changed, or the served status is `PAGES_REFRESH_MINUTES` old (default `0`: every cycle, which tablets built before the Gist lane need; set 30 once every world has the new tablet; at most 60). Each deployment refreshes `catalogCheckedAt` and `newsCheckedAt`; tablets mark shops and news stale after 2 hours |
+| Slow | `manifest.json`, `shops.json`, `status.json`, atlases | GitHub Pages | Shops, news or images changed, or the served status is `PAGES_REFRESH_MINUTES` old (default `0`: every cycle). Keep `0`: each deployment refreshes `catalogCheckedAt` and `newsCheckedAt`, and tablets mark shops and news Stale after 15 minutes, so a longer gap shows Stale between deployments. The watchdog reports it |
 | Fast | `status.json` with `statusCheckedAt` | A GitHub Gist | Every cycle, when its catalog matches the one Pages serves |
 
 The Gist file has the Pages `status.json` fields plus `statusCheckedAt`. It is written only when its `catalogVersion` equals the catalog Pages currently serves. After a catalog change it pauses until Pages serves the new catalog. Readers must still check `catalogVersion` and never accept an older `statusCheckedAt`.
@@ -75,7 +85,10 @@ Pages can acknowledge a deployment and keep serving an older snapshot, or time o
 | Condition | Operator action |
 | --- | --- |
 | HTTP 429 | Stop the cycle and honor Retry-After. Without a server value, start at 15 minutes and double on recurrence. Allow at least 60 minutes if image checks began. |
-| `GUARD_UNFINISHED` | Verify that the previous job stopped and its cooldown expired before clearing the busy flag. Preserve the image cooldown. |
+| `GUARD_BUSY`, `GUARD_LEASE_EXPIRED` | A previous run stopped while reserved. Runs skip for up to 60 minutes, then continue on their own. Check why that run stopped. |
+| `GUARD_UNFINISHED` | Only code from before the lease (rolled back) reports this. Verify that the previous job stopped and its cooldown expired before clearing the busy flag. Preserve the image cooldown. |
+| `UPSTREAM_TIMEOUT`, `NETWORK_*`, `HTTP_5xx` | The source service is slow or down. Nothing to do: the next run tries again and tablets keep the last good data. If it lasts hours, tell the service operators. |
+| `GIST_UPDATE_FAILED` | Make a new Gist token and update the `GIST_TOKEN` secret. Pages keeps updating meanwhile. |
 | Persistent `CACHE_MISMATCH`, `SHEET_HASH`, or deploys that keep timing out | Pause dispatches and verify the last published bundle and slot assignments. Restore a known matching manifest checksum only after checking image ownership, clear the ETag and preserve all cooldowns. |
 | `CATALOG_SUSPICIOUS_DROP` | Verify the source before adjusting thresholds. An empty catalog or loss of more than half the shops retains the previous version. |
 | `NEWS_*` | Check the upstream schema, publication times and image associations. Inspect the previous news timestamp for `NEWS_UNAVAILABLE`. |

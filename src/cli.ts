@@ -14,7 +14,10 @@ async function main(){
   console.log({offline:true,command,shops:bundle.catalog.shops.length,atlases:bundle.atlas.pages.size,bytes})
 }
 main().catch(error=>{
-  const code=error instanceof Error&&/^[A-Z0-9_]{1,64}$/.test(error.message)?error.message:'CACHE_FAILED'
+  const code=error instanceof Error&&/^[A-Z0-9_]{1,64}$/.test(error.message)?error.message:
+    error instanceof SyntaxError?'BAD_JSON':'CACHE_FAILED'
   console.error(code)
+  // The annotation title carries the code, so the run summary and the watchdog can show it.
+  if(process.env.GITHUB_ACTIONS==='true')console.log('::error title='+code+'::The sync stopped with '+code+'.')
   process.exitCode=1
 })

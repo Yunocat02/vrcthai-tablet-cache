@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {RateLimit} from '../src/atlas.ts'
 import {demoTime,demoRows,demoImage} from '../src/fixture.ts'
 import {type Bundle} from '../src/bundle.ts'
-import {run,type Runner,initial, timeToRetry} from '../src/sync.ts'
+import {run,type Runner,initial, timeToRetry,LEASE} from '../src/sync.ts'
 import {hash} from '../src/catalog.ts'
 
 function setup(){
@@ -117,14 +117,28 @@ test('NET-01 admission survives fresh runner, 304 reuses only verified live data
 test('NET-01 304 without prior data, invalid guard, guard write failure and cancellation all fail closed',async()=>{
   const {deps,state}=setup()
   await assert.rejects(run({...deps,save:async()=>{throw new Error('UNAVAILABLE')}}),/UNAVAILABLE/)
-  state.guard.busy=true
-  await assert.rejects(run(deps),/UNFINISHED/)
-  state.guard.busy=false;state.guard.blockedUntil=NaN
+  // A recent reservation means a run may still be finishing: skip without calling upstream.
+  state.guard.busy=true;state.guard.lastStart=state.now-60
+  assert.equal((await run(deps)).ready,false)
+  state.guard.busy=false;state.guard.lastStart=0;state.guard.blockedUntil=NaN
   await assert.rejects(run(deps),/INVALID/)
   state.guard.blockedUntil=0
   assert.deepEqual(state.calls,[])
   await assert.rejects(run({...deps,live:async()=>({status:304})}),/WITHOUT_CACHE/)
   assert.equal(state.published,undefined)
+})
+test('a reservation left by a run that died expires after the lease instead of blocking forever',async()=>{
+  const {deps,state}=setup()
+  const warnings:string[]=[]
+  const r={...deps,warn:(code:string)=>{warnings.push(code)}}
+  state.guard={...initial,busy:true,lastStart:state.now-LEASE+1}
+  assert.equal((await run(r)).ready,false)
+  assert.deepEqual(state.calls,[])
+  assert.deepEqual(warnings,['GUARD_BUSY'])
+  state.now++
+  assert.equal((await run(r)).ready,true)
+  assert.deepEqual(warnings,['GUARD_BUSY','GUARD_LEASE_EXPIRED'])
+  assert.equal(state.guard.busy,false)
 })
 test('NET-01 429 stops all remaining calls, persistent global cooldown and HTTP dates',async()=>{
   const {deps,state}=setup()

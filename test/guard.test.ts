@@ -26,18 +26,28 @@ test('guard reserves before use and rejects stale writers, busy readers and unre
     assert.equal(git('ls-remote','--heads','origin',ref),'')
     git('push','--atomic','--force-with-lease='+ref+':','origin',seed+':'+ref)
     assert.throws(()=>guardStore(dir).prepareMigration('old-sync-state',header),/GUARD_TARGET_EXISTS/)
-    const a=guardStore(dir),b=guardStore(dir)
+    const a=guardStore(dir,10),b=guardStore(dir,10)
     assert.deepEqual(await a.read(),prior)
     await b.read()
     const updated={...initial,lastStart:1700000010}
     await a.save({...updated,busy:true})
     await assert.rejects(b.save({...updated,lastStart:1700000080}))
-    await assert.rejects(guardStore(dir).read(),/GUARD_UNFINISHED/)
+    // A busy record stays readable; canStart decides whether its reservation expired.
+    assert.equal((await guardStore(dir).read()).busy,true)
     await a.save(updated)
     assert.deepEqual(await guardStore(dir).read(),updated)
     git('--git-dir=origin.git','update-ref',ref,seed)
     const invalid=commit('Unrelated work')
     git('push','--force-with-lease='+ref+':'+seed,'origin',invalid+':'+ref)
     await assert.rejects(guardStore(dir).read(),/GUARD_REF_UNEXPECTED/)
+  }finally{rmSync(dir,{recursive:true,force:true})}
+})
+test('an unreachable remote fails with a short code after one retry, without git output',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'vrcth-guard-test-'))
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:dir,encoding:'utf8',input:'',stdio:'pipe'}).trim()
+  try{
+    git('init','--quiet','-b','main')
+    git('remote','add','origin',join(dir,'missing.git'))
+    await assert.rejects(guardStore(dir,10).read(),(error:Error)=>error.message==='GUARD_GIT_FAILED')
   }finally{rmSync(dir,{recursive:true,force:true})}
 })

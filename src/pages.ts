@@ -1,7 +1,7 @@
 import {appendFile,writeFile} from 'node:fs/promises'
 import {readBundle,stage} from './bundle.ts'
 import {check} from './catalog.ts'
-import {checkImage,https} from './network.ts'
+import {checkImage,https as request,retry,unsent,TIMEOUT_MS,type Options} from './network.ts'
 import {run} from './sync.ts'
 import {guardStore} from './guard.ts'
 
@@ -9,8 +9,8 @@ const SOURCE='https://api.vrcthai.com/shops'
 // Written for the workflow's Gist step. Outside .live-site, so it is never deployed to Pages.
 export const STATUS_FILE='.status-gist.json'
 // Minutes between Pages deployments when only live status changed. 0 (the default) deploys
-// every run, which tablets built before the Gist lane need to stay fresh.
-// At most 60: tablets mark shops and news stale when catalogCheckedAt is 2 hours old.
+// every run. Keep 0: tablets mark the shop list stale when catalogCheckedAt is 15 minutes
+// old, so any longer gap shows Stale between deployments. The watchdog reports that.
 export function refreshSeconds(raw:string|undefined){
   const minutes=raw===undefined||raw.trim()===''?0:Number(raw)
   check(Number.isInteger(minutes)&&minutes>=0&&minutes<=60,'PAGES_REFRESH_INVALID')
@@ -24,6 +24,14 @@ export async function sync(){
   check(hosts.length,'IMAGE_HOSTS_REQUIRED')
   const pages='https://yunocat02.github.io/vrcthai-tablet-cache/'
   const pagesRefresh=refreshSeconds(e.PAGES_REFRESH_MINUTES)
+  // Every request ends by this time, so the job (20 minutes including setup and the final guard
+  // save) always finishes and releases the guard itself.
+  const deadline=Date.now()+14*60_000
+  const https=(url:URL,opt:Options={})=>{
+    const left=deadline-Date.now()
+    if(left<1000)return Promise.reject(new Error('RUN_DEADLINE'))
+    return request(url,{...opt,timeout:Math.min(opt.timeout??TIMEOUT_MS,left)})
+  }
   const guard=guardStore()
   const saved=await guard.read()
   const wait=(saved.lastStart+300)*1000-Date.now()
@@ -40,10 +48,13 @@ export async function sync(){
     now:()=>Math.floor(Date.now()/1000),
     ...guard,
     async restore(expectedHash){
-      return readBundle(async name=>(await https(new URL(name,pages),{max:8*1024*1024})).body,expectedHash)
+      return readBundle(async name=>(await retry(()=>https(new URL(name,pages),{max:8*1024*1024}))).body,expectedHash)
     },
     async page(offset){
-      const data=await https(new URL(SOURCE+'?limit=50&offset='+offset))
+      // The catalog is required, so it gets one more try, but only if the first request never
+      // reached the server: the 5-minute fetch rule counts every request that did. Live status
+      // and news fall back to the last good data instead.
+      const data=await retry(()=>https(new URL(SOURCE+'?limit=50&offset='+offset)),5000,unsent)
       return JSON.parse(data.body.toString('utf8'))
     },
     async live(etag){
@@ -53,10 +64,11 @@ export async function sync(){
     async image(url,modified){
       const source=checkImage(url,hosts)
       await new Promise(resolve=>setTimeout(resolve,450))
-      return https(source,{max:6*1024*1024,headers:modified?{'If-Modified-Since':modified}:{}})
+      return https(source,{max:6*1024*1024,timeout:30_000,idle:15_000,headers:modified?{'If-Modified-Since':modified}:{}})
     },
     stage:bundle=>stage(bundle,'live'),
     pagesRefresh,
+    imageBudget:600,
     warn:(code,text)=>console.log('::warning title='+code+'::'+text)
   })
   const {status,...summary}=result

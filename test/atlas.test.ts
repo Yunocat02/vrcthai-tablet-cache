@@ -31,6 +31,29 @@ test('IMG-01 WebP and PNG, stable slots on reorder, no repeated download within 
   assert.notEqual(update.atlas.sheets[0].revision,first.atlas.sheets[0].revision)
   assert.equal(update.atlas.sheets[1].revision,first.atlas.sheets[1].revision)
 })
+test('a briefly failing image host keeps the art tablets already show; a broken image is still removed',async()=>{
+  const rows=demoRows().slice(0,3)
+  const first=await buildAtlas(normalize(rows,demoTime),demoTime,demoImage)
+  const later=demoTime+3600
+  const down=await buildAtlas(normalize(rows,later),later,async()=>{throw new Error('UPSTREAM_TIMEOUT')},first.atlas)
+  assert.equal(down.metrics.downloads,6)
+  assert.equal(down.metrics.missing,0)
+  assert.deepEqual(down.atlas.sheets,first.atlas.sheets)
+  const late=await buildAtlas(normalize(rows,later),later,async()=>{throw new Error('RUN_DEADLINE')},first.atlas)
+  assert.deepEqual(late.atlas.sheets,first.atlas.sheets)
+  const gone=await buildAtlas(normalize(rows,later),later,async()=>{throw new Error('HTTP_404')},first.atlas)
+  assert.equal(gone.metrics.missing,6)
+})
+test('a time budget stops new image downloads and the rest follow on the next run',async()=>{
+  const rows=demoRows().slice(0,3)
+  let left=2
+  const capped=await buildAtlas(normalize(rows,demoTime),demoTime,demoImage,undefined,undefined,()=>left-->0)
+  assert.equal(capped.metrics.downloads,2)
+  assert.equal(capped.metrics.deferred,4)
+  const rest=await buildAtlas(normalize(rows,demoTime+300),demoTime+300,demoImage,capped.atlas)
+  assert.equal(rest.metrics.downloads,4)
+  assert.equal(rest.metrics.missing,0)
+})
 test('IMG-01 removed owner is blanked permanently and a new owner receives a different UV',async()=>{
   const rows=demoRows()
   const first=await buildAtlas(normalize(rows.slice(0,2),demoTime),demoTime,demoImage)
