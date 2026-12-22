@@ -1,4 +1,4 @@
-import {buildAtlas, RateLimit, type NewsArt,type LoadImage} from './atlas.ts'
+import {buildAtlas, newSlotsPerRun, RateLimit, type NewsArt,type LoadImage} from './atlas.ts'
 import {check,hash,mergeLive,normalize,paginate,visibleNews,reuseLive} from './catalog.ts'
 import {normalizeNews} from './news.ts'
 import {createBundle,validate,type Bundle} from './bundle.ts'
@@ -26,21 +26,26 @@ export type Runner={
   pagesRefresh?:number
   // Reports a recovered problem. pages.ts turns it into a workflow warning; tests stay quiet.
   warn?:(code:string,text:string)=>void
+  // Whether image() would take this URL. A new shop with a URL it refuses gets no image slot.
+  imageAllowed?:(url:string)=>boolean
   // Seconds after the run starts when new image downloads stop. The rest wait for the next run,
   // so a slow image host cannot push the job past its time limit with the guard reserved.
   imageBudget?:number
 }
 // Fast-lane status for the Gist: Pages status.json plus its check time.
 export type LiveStatus=Bundle['status']&{statusCheckedAt:number}
+// The longest cooldown a server may ask for. Retry-After comes from the source or an image
+// host, so an absurd value must never stop the mirror for good.
+export const MAX_BLOCK=86400
 export function timeToRetry(raw:string|undefined,now:number,strikes:number) {
-  const fallback=now+900*2**Math.min(6,strikes)
+  const fallback=now+900*2**Math.min(6,strikes),limit=now+MAX_BLOCK
   if(!raw)return fallback
   if(/^\d+$/.test(raw.trim())){
     const t=now+Number(raw)
-    return Number.isSafeInteger(t)?t:Number.MAX_SAFE_INTEGER
+    return Number.isSafeInteger(t)?Math.min(t,limit):limit
   }
   const parsed=Date.parse(raw)
-  return Number.isFinite(parsed)&&parsed>now*1000?Math.ceil(parsed/1000):fallback
+  return Number.isFinite(parsed)&&parsed>now*1000?Math.min(Math.ceil(parsed/1000),limit):fallback
 }
 // A reservation this old belongs to a run that is gone: cancelled, timed out, or lost with its
 // runner. It never needs to be cleared by hand. 60 minutes is far beyond the 20-minute job limit
@@ -58,7 +63,12 @@ export function validGuard(g:Guard){
 export function canStart(g:Guard,now:number){
   validGuard(g)
   if(g.busy&&now<g.lastStart+LEASE)return false
-  return now>=Math.max(g.lastStart+300,g.blockedUntil)
+  return now>=Math.max(g.lastStart+300,blockEnd(g))
+}
+// A cooldown is saved by the run that began at lastStart, which ends within the lease. A stored
+// time beyond lastStart + LEASE + MAX_BLOCK predates the cap, so it is read as the cap.
+export function blockEnd(g:Guard){
+  return Math.min(g.blockedUntil,g.lastStart+LEASE+MAX_BLOCK)
 }
 export async function run(r:Runner){
   const runStart=r.now()
@@ -66,6 +76,9 @@ export async function run(r:Runner){
   const warn=r.warn??(code=>console.warn(code))
   if(!canStart(g,r.now())){
     if(g.busy)warn('GUARD_BUSY','A previous run did not finish. Waiting until its reservation expires.')
+    // The ordinary 5-minute spacing stays quiet. A cooldown is worth seeing on the run.
+    else if(blockEnd(g)>g.lastStart+300&&r.now()<blockEnd(g))warn('GUARD_COOLDOWN','A rate limit or image cooldown is active until '+
+      new Date(blockEnd(g)*1000).toISOString().replace('.000','')+'. This run skipped the refresh.')
     return {ready:false,status:undefined as LiveStatus|undefined}
   }
   if(g.busy)warn('GUARD_LEASE_EXPIRED','A previous run stopped without finishing. Its reservation expired, so this run continues.')
@@ -129,8 +142,10 @@ export async function run(r:Runner){
     }
     startedImages=true
     const stopImages=runStart+(r.imageBudget??Number.MAX_SAFE_INTEGER)
-    const built=await buildAtlas(src,r.now(),r.image,prev?.atlas,news,()=>r.now()<stopImages)
+    const built=await buildAtlas(src,r.now(),r.image,prev?.atlas,news,()=>r.now()<stopImages,r.imageAllowed)
     metrics=built.metrics
+    if(metrics.held)warn('IMAGE_SLOTS_HELD',metrics.held+' new shop images wait for a later run: each run gives at most '+
+      newSlotsPerRun+' new slots per image kind. Check the source if this number is unexpected.')
     result=createBundle(src,built.atlas,checked,statusCheckedAt,news.items,newsCheckedAt)
     await validate(result)
     // Skip the Pages deployment when only live status changed. Image check times live in

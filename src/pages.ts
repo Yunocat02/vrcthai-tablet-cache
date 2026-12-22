@@ -66,6 +66,9 @@ export async function sync(){
       await new Promise(resolve=>setTimeout(resolve,450))
       return https(source,{max:6*1024*1024,timeout:30_000,idle:15_000,headers:modified?{'If-Modified-Since':modified}:{}})
     },
+    imageAllowed(url){
+      try{checkImage(url,hosts);return true}catch{return false}
+    },
     stage:bundle=>stage(bundle,'live'),
     pagesRefresh,
     imageBudget:600,
