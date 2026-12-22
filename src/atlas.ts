@@ -4,6 +4,10 @@ import {check,hash,kinds,type Kind,type News,type Source,type Tile} from './cata
 const size=1024, margin=2
 export const caps={logo:512,banner:512}
 export const perPage={logo:64,banner:32}
+// Slots are never reused, so one bad catalog answer must not be able to spend them all.
+// Once an atlas exists, each run gives at most this many new slots per image kind. The rest
+// wait for later runs, in shop ID order.
+export const newSlotsPerRun=16
 export type Sheet={kind:Kind|'news',page:number,layoutVersion:string,revision:string}
 export type Entry={slot:number,urlHash:string,checkedAt:number,present:boolean,modified?:string,cover?:'preview'|'original'}
 export type Index={next:number, entries:Record<string, Entry>}
@@ -84,15 +88,18 @@ async function render(kind:Kind,page:number,changes:Pixels,prior?:Buffer){
 }
 
 // more() returning false stops new downloads. The rest stay due and run next time.
-export async function buildAtlas(sources:Source[],now:number,load:LoadImage,previous?:Atlas,news?:NewsArt,more=()=>true){
+// accepts() says whether load() would take a URL at all. A shop whose URL it refuses gets no slot.
+export async function buildAtlas(sources:Source[],now:number,load:LoadImage,previous?:Atlas,news?:NewsArt,more=()=>true,
+  accepts:(url:string)=>boolean=()=>true){
   const result:Atlas={sheets:[],pages:new Map(),indexes:{logo:{next:0,entries:{}},banner:{next:0,entries:{}}}}
   const pending=new Map<string,Task>()
   const changes:Record<Kind,Pixels>={logo:new Map(),banner:new Map()}
   const eligible=new Set(sources.map(s=>keyFor(s.shop.id)))
-  let missing=0,full=0,downloads=0
+  let missing=0,full=0,downloads=0,refused=0,held=0
   for(const kind of kinds){
     const index=result.indexes[kind],prior=previous?.indexes[kind]
     index.next=prior?.next??0
+    const slotLimit=previous?index.next+newSlotsPerRun:caps[kind]
     // Retire each removed slot permanently. A stale client may still display those UVs.
     for(const [key,old] of Object.entries(prior?.entries??{})){
       if(!eligible.has(key)&&old.present)changes[kind].set(old.slot,null)
@@ -101,7 +108,9 @@ export async function buildAtlas(sources:Source[],now:number,load:LoadImage,prev
       src.shop[kind]=null
       const url=src.images[kind],key=keyFor(src.shop.id),old=prior?.entries[key]
       if(!url&&!old)continue
+      if(!old&&!accepts(url)){refused++;continue}
       if(!old&&index.next>=caps[kind]){full++;continue}
+      if(!old&&index.next>=slotLimit){held++;continue}
       const urlHash=hash(url),same=old?.urlHash===urlHash
       const slot=old?.slot??index.next++
       // A deferred change keeps a different fingerprint so it stays due next run.
@@ -234,7 +243,7 @@ export async function buildAtlas(sources:Source[],now:number,load:LoadImage,prev
       result.sheets.push({kind:'news',page:idx.bank,layoutVersion:'fixed-v1',revision:hash(bytes)})
     }
   }
-  return {atlas:result,metrics:{missing,full,downloads,deferred:pending.size-downloads}}
+  return {atlas:result,metrics:{missing,full,downloads,deferred:pending.size-downloads,refused,held}}
 }
 
 // Convert existing padded tiles locally, then request original pixels at the next hourly check.

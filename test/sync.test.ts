@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {RateLimit} from '../src/atlas.ts'
 import {demoTime,demoRows,demoImage} from '../src/fixture.ts'
 import {type Bundle} from '../src/bundle.ts'
-import {run,type Runner,initial, timeToRetry,LEASE} from '../src/sync.ts'
+import {run,type Runner,initial, timeToRetry,canStart,LEASE,MAX_BLOCK} from '../src/sync.ts'
 import {hash} from '../src/catalog.ts'
 
 function setup(){
@@ -153,6 +153,27 @@ test('NET-01 429 stops all remaining calls, persistent global cooldown and HTTP 
   assert.equal(timeToRetry(new Date((state.now+500)*1000).toUTCString(),state.now,0),state.now+500)
   assert.equal(timeToRetry('not a time',state.now,0),state.now+900)
   assert.equal(state.published,undefined)
+})
+test('NET-01 an absurd Retry-After is capped, an older stored one heals, and a cooldown skip is reported',async()=>{
+  const {deps,state}=setup()
+  const warnings:string[]=[]
+  deps.warn=code=>warnings.push(code)
+  for(const header of ['99999999999999','9'.repeat(400),'Fri, 31 Dec 9999 23:59:59 GMT'])
+    assert.equal(timeToRetry(header,state.now,0),state.now+MAX_BLOCK)
+  await assert.rejects(run({...deps,page:async()=>{throw new RateLimit('99999999999999')}}),/RATE_LIMIT/)
+  assert.equal(state.guard.blockedUntil,demoTime+MAX_BLOCK)
+  state.now+=MAX_BLOCK-1
+  assert.equal((await run(deps)).ready,false)
+  assert.deepEqual(warnings,['GUARD_COOLDOWN'])
+  state.now++
+  assert.equal((await run(deps)).ready,true)
+  // The ordinary 5-minute spacing is not a cooldown and stays quiet.
+  assert.equal((await run(deps)).ready,false)
+  assert.deepEqual(warnings,['GUARD_COOLDOWN'])
+  // A cooldown stored before the cap existed ends on its own.
+  state.guard={...state.guard,blockedUntil:Number.MAX_SAFE_INTEGER}
+  assert.equal(canStart(state.guard,state.guard.lastStart+LEASE+MAX_BLOCK-1),false)
+  assert.equal(canStart(state.guard,state.guard.lastStart+LEASE+MAX_BLOCK),true)
 })
 test('NET-01 image 429 terminates without refreshing another image and respects one hour',async()=>{
   const {deps,state}=setup()

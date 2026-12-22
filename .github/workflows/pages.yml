@@ -8,8 +8,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  prepare:
+  # The type checker and the tests run here, with a read-only token that is not kept on disk.
+  # Only the refresh below can write to the repository, and it runs nothing but the sync.
+  check:
     if: github.repository == 'Yunocat02/vrcthai-tablet-cache' && github.ref == 'refs/heads/main' && vars.VRCTHAI_APPROVED == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24.22.0'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run check
+  prepare:
+    needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -27,8 +45,8 @@ jobs:
         with:
           node-version: '24.22.0'
           package-manager-cache: false
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm run check
+      # Runtime packages only: the compiler and type packages never run beside the write token.
+      - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
       - id: sync
         run: npm run sync:pages
         env:

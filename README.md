@@ -63,7 +63,7 @@ Sheets are 1024 × 1024 PNGs, allocated on demand. Coordinates in `{page, uv: [x
 
 The service checks changed URLs and revalidates unchanged images after 60 minutes. It processes up to 256 URLs per cycle, with a limit of 6 MiB and 12 megapixels per static JPEG, PNG or WebP file. News sheets have a 20-minute reuse delay. During that window the service retains only images that still match the corresponding news item.
 
-Removed shops leave reserved slots to prevent stale clients from displaying another shop's image. Each shop image type has 512 lifetime slots. Expand the prefab URL arrays and [atlas limits](src/atlas.ts) together before reaching capacity. Preserve all existing page and slot numbers.
+Removed shops leave reserved slots to prevent stale clients from displaying another shop's image. Each shop image type has 512 lifetime slots. Because slots are never reused, a new shop gets one only when its image URL is on an `IMAGE_HOSTS` host, and once a snapshot is published each run gives at most 16 new slots per image type. The rest follow on later runs in shop ID order, with an `IMAGE_SLOTS_HELD` warning. Expand the prefab URL arrays and [atlas limits](src/atlas.ts) together before reaching capacity. Preserve all existing page and slot numbers.
 
 ## Local verification
 
@@ -78,7 +78,7 @@ The check runs the type checker and offline tests, exercises the guard in a temp
 
 ## Deployment and recovery
 
-The workflow runs on `Yunocat02/vrcthai-tablet-cache` with GitHub Actions selected as the Pages source. After confirming data permissions, configure the repository variables `VRCTHAI_APPROVED=yes` and `IMAGE_HOSTS=cdn.vrcthai.com`. Publish only validated `.live-site/` output. Keep snapshots and image files out of Git and remove temporary artifacts after deployment. Monitor [Pages usage limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits) as adoption grows.
+The workflow runs on `Yunocat02/vrcthai-tablet-cache` with GitHub Actions selected as the Pages source. Its `check` job runs the type checker and tests with a read-only token. The `prepare` job, the only one that can write to the repository, installs runtime packages only and runs just the refresh. Protect `main` against force pushes and direct pushes by others. On `vrcth-sync-state` block deletion only: every guard save is a force push by the workflow token. After confirming data permissions, configure the repository variables `VRCTHAI_APPROVED=yes` and `IMAGE_HOSTS=cdn.vrcthai.com`. Publish only validated `.live-site/` output. Keep snapshots and image files out of Git and remove temporary artifacts after deployment. Monitor [Pages usage limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits) as adoption grows.
 
 The `vrcth-sync-state` branch contains a single fileless commit that protects the update window. Preserve it during maintenance. For a migration, pause dispatches, wait for active jobs to finish, run `node src/migrate-guard.ts <branch> "<header>"` locally and verify the original SHA before publishing the code and state together.
 
@@ -86,7 +86,7 @@ Pages can acknowledge a deployment and keep serving an older snapshot, or time o
 
 | Condition | Operator action |
 | --- | --- |
-| HTTP 429 | Stop the cycle and honor Retry-After. Without a server value, start at 15 minutes and double on recurrence. Allow at least 60 minutes if image checks began. |
+| HTTP 429, `GUARD_COOLDOWN` | Stop the cycle and honor Retry-After, up to 24 hours: a longer value is cut to 24 hours, so no server answer can stop the mirror for good. Without a server value, start at 15 minutes and double on recurrence. Allow at least 60 minutes if image checks began. Runs that skip during a cooldown show a `GUARD_COOLDOWN` warning with its end time. |
 | `GUARD_BUSY`, `GUARD_LEASE_EXPIRED` | A previous run stopped while reserved. Runs skip for up to 60 minutes, then continue on their own. Check why that run stopped. |
 | `GUARD_UNFINISHED` | Only code from before the lease (rolled back) reports this. Verify that the previous job stopped and its cooldown expired before clearing the busy flag. Preserve the image cooldown. |
 | `UPSTREAM_TIMEOUT`, `NETWORK_*`, `HTTP_5xx` | The source service is slow or down. Nothing to do: the next run tries again and tablets keep the last good data. If it lasts hours, tell the service operators. |
@@ -95,6 +95,7 @@ Pages can acknowledge a deployment and keep serving an older snapshot, or time o
 | `CATALOG_SUSPICIOUS_DROP` | Verify the source before adjusting thresholds. An empty catalog or loss of more than half the shops retains the previous version. |
 | `NEWS_*` | Check the upstream schema, publication times and image associations. Inspect the previous news timestamp for `NEWS_UNAVAILABLE`. |
 | `missing`, `deferred`, `full` | Check the image host and format, wait for the next cycle or review slot capacity respectively. |
+| `refused`, `held`, `IMAGE_SLOTS_HELD` | `refused`: a new shop's image URL is not on an `IMAGE_HOSTS` host, so it got no slot. `held`: more than 16 new images of one type arrived in one run and the rest wait for later runs. Verify the source if either number is unexpectedly large. |
 
 ## Data use
 

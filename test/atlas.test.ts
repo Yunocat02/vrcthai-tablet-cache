@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import sharp from 'sharp'
-import {buildAtlas,pageName,tile,keyFor,caps,perPage} from '../src/atlas.ts'
+import {buildAtlas,pageName,tile,keyFor,caps,perPage,newSlotsPerRun} from '../src/atlas.ts'
 import {normalize} from '../src/catalog.ts'
 import {normalizeNews} from '../src/news.ts'
 import {demoRows,demoTime,demoImage,fixture} from '../src/fixture.ts'
@@ -131,6 +131,39 @@ test('IMG-01 full atlas degrades to text without recycling protected slots',asyn
   assert.equal(built.metrics.full,2)
   assert.equal(built.metrics.downloads,0)
   assert.equal(src[0].shop.logo,null)
+})
+test('IMG-01 a flood of new shops cannot spend the lifetime slots in one run',async()=>{
+  const shop=(id:number,logo:string|null,banner:string|null=null)=>({shop_info:{shop_id:id,shop_name:'S'+id,
+    is_archived:false,shop_logo_url:logo,shop_promote_url:banner},schedules:[]})
+  const allowed=(url:string)=>url.startsWith('demo:')
+  const real=demoRows().slice(0,2)
+  const first=await buildAtlas(normalize(real,demoTime),demoTime,demoImage,undefined,undefined,undefined,allowed)
+  assert.equal(first.atlas.indexes.logo.next,2)
+  // 600 shops with URLs the loader would refuse: no slot, no request.
+  const junk=Array.from({length:600},(_,i)=>shop(5000+i,'not a url','https://elsewhere.example/'+i))
+  let now=demoTime+400
+  const refused=await buildAtlas(normalize([...real,...junk],now),now,demoImage,first.atlas,undefined,undefined,allowed)
+  assert.deepEqual([refused.atlas.indexes.logo.next,refused.atlas.indexes.banner.next],[2,2])
+  assert.deepEqual([refused.metrics.refused,refused.metrics.downloads,refused.metrics.held],[1200,0,0])
+  // 40 shops with loadable URLs: 16 slots per run, the rest in ID order on later runs.
+  const many=Array.from({length:40},(_,i)=>shop(7000+i,'demo:logo/'+i))
+  let atlas=first.atlas
+  const steps:number[][]=[]
+  for(let run=0;run<3;run++){
+    now+=400
+    const src=normalize([...real,...many],now)
+    const built=await buildAtlas(src,now,demoImage,atlas,undefined,undefined,allowed)
+    steps.push([built.atlas.indexes.logo.next,built.metrics.held,built.metrics.missing])
+    if(run===0){
+      assert.deepEqual(src.find(s=>s.shop.id==='7015')!.shop.logo,tile('logo',17))
+      assert.equal(src.find(s=>s.shop.id==='7016')!.shop.logo,null)
+    }
+    atlas=built.atlas
+  }
+  assert.deepEqual(steps,[[2+newSlotsPerRun,24,0],[2+2*newSlotsPerRun,8,0],[42,0,0]])
+  // A first build, with nothing published yet, is not limited.
+  const fresh=await buildAtlas(normalize([...real,...many],now),now,demoImage)
+  assert.equal(fresh.atlas.indexes.logo.next,42)
 })
 test('NET-02 manifest, atlas and public file contracts reject crossed revisions',async()=>{
   const bundle=await fixture()
