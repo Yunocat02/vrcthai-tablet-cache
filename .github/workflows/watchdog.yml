@@ -1,8 +1,14 @@
 name: VRCTH watchdog
-# Every 15 minutes: is the mirror fresh, are runs passing, is the Gist token still valid?
+# Is the mirror fresh, are runs passing, is the Gist token still valid?
 # Keeps one issue open while something needs attention and closes it after recovery.
 # If no refresh run started for 20 minutes (the Cloudflare trigger is down), it starts one.
 on:
+  # Main trigger: after every refresh run, so about every six minutes. GitHub delays and drops
+  # scheduled runs on a busy repository: the cron below fired only every 3 to 8 hours.
+  workflow_run:
+    workflows: ['VRCTHAI tablet mirror']
+    types: [completed]
+  # Backup for when no refresh runs at all. Best effort: it can be hours late.
   schedule:
     - cron: '4,19,34,49 * * * *'
   workflow_dispatch:
@@ -14,7 +20,11 @@ concurrency:
 jobs:
   check:
     # Turning VRCTHAI_APPROVED off stops the watchdog too, so it never restarts refreshes.
-    if: github.repository == 'Yunocat02/vrcthai-tablet-cache' && vars.VRCTHAI_APPROVED == 'yes'
+    # A backup run the watchdog started itself must not wake it again: the two would then
+    # start each other in a loop, refreshing far more often than every six minutes.
+    if: >-
+      github.repository == 'Yunocat02/vrcthai-tablet-cache' && vars.VRCTHAI_APPROVED == 'yes' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.triggering_actor.login != 'github-actions[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

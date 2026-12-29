@@ -1,4 +1,4 @@
-// Health check run by .github/workflows/watchdog.yml every 15 minutes. It reads only public
+// Health check run by .github/workflows/watchdog.yml after every refresh run. It reads only public
 // files and run metadata, never touches shop data, and keeps one alert issue in step with
 // what it finds: opened when something needs attention, closed once everything is healthy.
 const PAGES='https://yunocat02.github.io/vrcthai-tablet-cache/manifest.json'
