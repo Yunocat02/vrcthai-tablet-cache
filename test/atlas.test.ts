@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import sharp from 'sharp'
-import {buildAtlas,pageName,tile,keyFor,caps,perPage,newSlotsPerRun} from '../src/atlas.ts'
+import {buildAtlas,pageName,tile,keyFor,caps,perPage,newSlotsPerRun,knownImage} from '../src/atlas.ts'
 import {normalize} from '../src/catalog.ts'
 import {normalizeNews} from '../src/news.ts'
 import {demoRows,demoTime,demoImage,fixture} from '../src/fixture.ts'
@@ -118,6 +118,21 @@ test('IMG-01 invalid, missing, over-budget images and hourly conditional validat
   assert.equal(src[0].shop.logo,null)
   const erased=await sharp(revoked.atlas.pages.get(pageName('logo',0))).raw().toBuffer()
   assert.equal(erased.some(channel=>channel!==0),false)
+})
+test('IMG-01 only JPEG, PNG and WebP files reach the image decoder',async()=>{
+  const drawing=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="red"/></svg>')
+  assert.equal(knownImage(drawing),false)
+  assert.equal(knownImage(Buffer.from('GIF89a\u0001\u0000\u0001\u0000\u0000\u0000\u0000;')),false)
+  assert.equal(knownImage(Buffer.alloc(0)),false)
+  for(const format of ['jpeg','png','webp'] as const){
+    const bytes=await sharp({create:{width:8,height:8,channels:3,background:'#ff0000'}}).toFormat(format).toBuffer()
+    assert.equal(knownImage(bytes),true,format)
+  }
+  const src=normalize(demoRows().slice(0,1),demoTime)
+  const built=await buildAtlas(src,demoTime,async u=>u.includes('logo')?{status:200,body:drawing}:demoImage(u))
+  assert.equal(src[0].shop.logo,null)
+  assert.notEqual(src[0].shop.banner,null)
+  assert.equal(built.metrics.missing,1)
 })
 test('IMG-01 full atlas degrades to text without recycling protected slots',async()=>{
   const src=normalize(demoRows().slice(0,1),demoTime)

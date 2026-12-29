@@ -42,8 +42,19 @@ export function tile(kind:Kind,slot:number):Tile{
   return {page:Math.floor(slot/perPage[kind]),
     uv:[(left+margin)/size,1-(top+height-margin)/size,(width-2*margin)/size,(height-2*margin)/size]}
 }
+// The file signature of the three accepted formats: JPEG, PNG and WebP.
+const pngSignature=Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a])
+export function knownImage(bytes:Buffer){
+  if(bytes.length<12)return false
+  if(bytes[0]===0xff&&bytes[1]===0xd8&&bytes[2]===0xff)return true
+  if(bytes.subarray(0,8).equals(pngSignature))return true
+  return bytes.toString('latin1',0,4)==='RIFF'&&bytes.toString('latin1',8,12)==='WEBP'
+}
 async function decode(bytes:Buffer, kind:Kind){
   check(bytes.length>0&&bytes.length<=6*1024*1024,'IMAGE_SIZE')
+  // Checked before the image library sees the file, so a download can never reach its other
+  // parsers (SVG, GIF, TIFF, HEIF, PDF). Those were refused before too, but only after parsing.
+  check(knownImage(bytes),'IMAGE_FORMAT')
   const src=sharp(bytes,{limitInputPixels:12_000_000,failOn:'warning'})
   const meta=await src.metadata()
   check(['jpeg','png','webp'].includes(meta.format)&&(meta.pages??1)===1,'IMAGE_FORMAT')
