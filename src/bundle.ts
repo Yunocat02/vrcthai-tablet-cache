@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import sharp from 'sharp'
-import {check,groupPattern,hash,idOf,invitePattern,kinds,newsFor,parseNews,visibleNews,type Catalog,type News,type Source,type StatusFile} from './catalog.ts'
+import {check,groupPattern,hash,idOf,invitePattern,kinds,maxWindows,newsFor,parseNews,visibleNews,type Catalog,type News,type Source,type StatusFile} from './catalog.ts'
 import {keyFor,tile,newsTile,pageName,perPage,caps,type Atlas,type Sheet} from './atlas.ts'
 
 export type Manifest={
@@ -25,6 +25,13 @@ export function createBundle(sources:Source[],atlas:Atlas,catalogCheckedAt:numbe
 }
 const stamp=(v:number)=>Number.isSafeInteger(v)&&v>0
 const str=(v:string,max:number)=>typeof v==='string'&&v.length<=max&&!/[<>\p{Cc}\p{Cf}]/u.test(v)
+// One published sheet: its bytes match the manifest and it is a 1024 x 1024 RGBA PNG.
+async function checkSheet({manifest,atlas}:Bundle,kind:Sheet['kind'],page:number,maxBytes:number,prefix=''){
+  const bytes=atlas.pages.get(pageName(kind,page)),sheet=manifest.atlases.find(p=>p.kind===kind&&p.page===page)
+  check(bytes&&bytes.length<maxBytes&&sheet?.revision===hash(bytes)&&sheet.layoutVersion==='fixed-v1',prefix+'SHEET_HASH')
+  const meta=await sharp(bytes,{limitInputPixels:1024*1024}).metadata()
+  check(meta.width===1024&&meta.height===1024&&meta.format==='png'&&meta.channels===4,prefix+'SHEET_FORMAT')
+}
 export async function validate(bundle:Bundle) {
   const {manifest:m,catalog:c,status:s,atlas:a}=bundle
   check([m,c,s].every(f=>f.schemaVersion===1),'SCHEMA')
@@ -52,7 +59,7 @@ export async function validate(bundle:Bundle) {
       r.worlds.every(w=>str(w,120)&&w!=='')&&new Set(r.worlds).size===r.worlds.length&&r.worlds[0]===r.location,'SHOP_WORLDS')
     check(r.descriptionWrap===undefined||typeof r.descriptionWrap==='string'&&r.descriptionWrap.length<=960&&
       r.descriptionWrap!==r.description&&r.descriptionWrap.replace(/\u200B/g,'')===r.description,'SHOP_WRAP')
-    check(Array.isArray(r.windows)&&r.windows.length<=128&&r.windows.every(w=>Array.isArray(w)&&w.length===2&&w.every(stamp)&&w[1]>w[0]&&w[1]-w[0]<86400),'WINDOW')
+    check(Array.isArray(r.windows)&&r.windows.length<=maxWindows&&r.windows.every(w=>Array.isArray(w)&&w.length===2&&w.every(stamp)&&w[1]>w[0]&&w[1]-w[0]<86400),'WINDOW')
     const state=s.items[r.id]
     check(state&&['open','closed','unknown'].includes(state.state)&&stamp(state.checkedAt)&&
       ['live','catalog'].includes(state.source)&&(state.occupants===null||
@@ -74,10 +81,7 @@ export async function validate(bundle:Bundle) {
     }
     for(let i=0;i<Math.ceil(idx.next/perPage[k]);i++){
       total++
-      const bytes=a.pages.get(pageName(k,i)),sheet=m.atlases.find(p=>p.kind===k&&p.page===i)
-      check(bytes&&bytes.length<32*1024*1024&&sheet?.revision===hash(bytes)&&sheet.layoutVersion==='fixed-v1','SHEET_HASH')
-      const meta=await sharp(bytes,{limitInputPixels:1024*1024}).metadata()
-      check(meta.width===1024&&meta.height===1024&&meta.format==='png'&&meta.channels===4,'SHEET_FORMAT')
+      await checkSheet(bundle,k,i,32*1024*1024)
     }
   }
   const news=a.indexes.news
@@ -92,10 +96,7 @@ export async function validate(bundle:Bundle) {
     }
     if(news.next){
       total++
-      const bytes=a.pages.get(pageName('news',news.bank)),sheet=m.atlases.find(p=>p.kind==='news'&&p.page===news.bank)
-      check(bytes&&bytes.length<8*1024*1024&&sheet?.revision===hash(bytes)&&sheet.layoutVersion==='fixed-v1','NEWS_SHEET_HASH')
-      const meta=await sharp(bytes,{limitInputPixels:1024*1024}).metadata()
-      check(meta.width===1024&&meta.height===1024&&meta.format==='png'&&meta.channels===4,'NEWS_SHEET_FORMAT')
+      await checkSheet(bundle,'news',news.bank,8*1024*1024,'NEWS_')
     }
   }
   for(const n of c.news??[]){

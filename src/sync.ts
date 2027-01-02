@@ -8,6 +8,7 @@ export type Guard={
   previousHash?:string
 }
 export const initial:Guard={lastStart:0,blockedUntil:0,strikes:0,busy:false,manifestHash:'',etag:''}
+const etagPattern=/^(W\/)?"[\w.-]{1,128}"$/
 export type Live={status:number,data?:unknown,etag?:string}
 export type Runner={
   news?:()=>Promise<unknown>
@@ -58,7 +59,7 @@ export function validGuard(g:Guard){
     (!g.manifestHash||/^[0-9a-f]{64}$/.test(g.manifestHash))&&
     (g.previousHash===undefined||(typeof g.previousHash==='string'&&/^[0-9a-f]{64}$/.test(g.previousHash)&&
       !!g.manifestHash&&g.manifestHash!==g.previousHash))&&
-    (!g.etag||/^(W\/)?"[\w.-]{1,128}"$/.test(g.etag)),'GUARD_MISSING_OR_INVALID')
+    (!g.etag||etagPattern.test(g.etag)),'GUARD_MISSING_OR_INVALID')
 }
 export function canStart(g:Guard,now:number){
   validGuard(g)
@@ -118,7 +119,7 @@ export async function run(r:Runner){
       }else{
         check(live.status===200,'BAD_LIVE')
         mergeLive(src,live.data,r.now())
-        if(live.etag&&/^(W\/)?"[\w.-]{1,128}"$/.test(live.etag))etag=live.etag
+        if(live.etag&&etagPattern.test(live.etag))etag=live.etag
       }
       statusCheckedAt=r.now()
     }catch(error){

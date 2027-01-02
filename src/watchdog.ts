@@ -21,6 +21,10 @@ export type Health={
   tokenExpires?:number
   runs:Run[]
 }
+const iso=(t:number)=>new Date(t*1000).toISOString().replace('.000','')
+// A queued run replaced by a newer one ends as cancelled: it neither passed nor failed.
+const finished=(r:{status:string,conclusion:string|null})=>
+  r.status==='completed'&&['success','failure','timed_out'].includes(r.conclusion??'')
 const age=(now:number,t:number)=>Math.round((now-t)/MIN)+' min'
 
 // Tablets show Stale when the shop list or the status is 15 minutes old. Runs come every
@@ -48,14 +52,13 @@ export function assess(h:Health){
       :'No refresh run from the Cloudflare trigger was found')+'. The watchdog starts one every 15 minutes as a backup.')
     dispatch=true
   }
-  // A queued run replaced by a newer one ends as cancelled: it neither passed nor failed.
-  const done=h.runs.filter(r=>r.status==='completed'&&['success','failure','timed_out'].includes(r.conclusion??'')).slice(0,3)
+  const done=h.runs.filter(finished).slice(0,3)
   if(done.length===3&&done.every(r=>r.conclusion!=='success'))
     problems.push('The last 3 refresh runs failed'+(done[0].code?' (latest error: '+done[0].code+')':'')+'. Latest: '+done[0].url)
   return {problems,dispatch}
 }
 export function issueBody(problems:string[],now:number,runUrl:string){
-  return [MARKER,'The watchdog found problems with the tablet mirror at '+new Date(now*1000).toISOString().replace('.000','')+':','',
+  return [MARKER,'The watchdog found problems with the tablet mirror at '+iso(now)+':','',
     ...problems.map(p=>'- '+p),'',
     'Checked by '+runUrl+'. This issue closes itself when everything is healthy again.'].join('\n')
 }
@@ -88,8 +91,8 @@ async function main(){
       // anonymously and skip the expiry check: the workflow token's own expiry means nothing.
       const res=await api('/gists/'+e.GIST_ID,{},e.GIST_TOKEN||null)
       const expiry=e.GIST_TOKEN?res.headers.get('github-authentication-token-expiration'):null
-      if(expiry&&Number.isFinite(Date.parse(expiry.replace(' UTC','Z').replace(' ','T'))))
-        tokenExpires=Math.floor(Date.parse(expiry.replace(' UTC','Z').replace(' ','T'))/1000)
+      const expires=expiry?Date.parse(expiry.replace(' UTC','Z').replace(' ','T')):NaN
+      if(Number.isFinite(expires))tokenExpires=Math.floor(expires/1000)
       const status=JSON.parse((await json(res)).files['status.json'].content)
       gist=Number.isSafeInteger(status.statusCheckedAt)?{statusCheckedAt:status.statusCheckedAt}:'BAD_STATUS'
     }catch(error){gist=code(error)}
@@ -97,7 +100,7 @@ async function main(){
   const list=await json(await api('/repos/'+repo+'/actions/workflows/'+WORKFLOW+'/runs?per_page=20'))
   const runs:Run[]=list.workflow_runs.map((r:any)=>({created:Math.floor(Date.parse(r.created_at)/1000),
     status:r.status,conclusion:r.conclusion,url:r.html_url,byWatchdog:(r.triggering_actor??r.actor)?.login===BOT}))
-  const failed=list.workflow_runs.find((r:any)=>r.status==='completed'&&['success','failure','timed_out'].includes(r.conclusion))
+  const failed=list.workflow_runs.find(finished)
   if(failed&&failed.conclusion!=='success'){
     // The sync step prints its error code as an annotation title.
     try{
@@ -127,7 +130,7 @@ async function main(){
       await api('/repos/'+repo+'/issues/'+last.number,{method:'PATCH',body:JSON.stringify({body,state:'open'})})
     else await api('/repos/'+repo+'/issues',{method:'POST',body:JSON.stringify({title:'Tablet mirror needs attention',body})})
   }else if(issue){
-    await api('/repos/'+repo+'/issues/'+issue.number+'/comments',{method:'POST',body:JSON.stringify({body:'Healthy again at '+new Date(now*1000).toISOString().replace('.000','')+'. Closing.'})})
+    await api('/repos/'+repo+'/issues/'+issue.number+'/comments',{method:'POST',body:JSON.stringify({body:'Healthy again at '+iso(now)+'. Closing.'})})
     await api('/repos/'+repo+'/issues/'+issue.number,{method:'PATCH',body:JSON.stringify({state:'closed',state_reason:'completed'})})
   }
 }

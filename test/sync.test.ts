@@ -28,6 +28,19 @@ function setup(){
   }
   return {deps,state}
 }
+test('one shop with an extreme schedule cannot stop the refresh for the others',async()=>{
+  const {deps,state}=setup()
+  const schedules=Array.from({length:300},(_,i)=>({is_active:true,schedule_type:'ONCE',schedule_value:'2026-12-14',
+    open_time:String(Math.floor(i/60)).padStart(2,'0')+':'+String(i%60).padStart(2,'0'),close_time:'23:00'}))
+  const page=deps.page
+  deps.page=async offset=>{
+    const [first,second]=await page(offset) as ReturnType<typeof demoRows>
+    return [{...first,schedules},second]
+  }
+  assert.equal((await run(deps)).ready,true)
+  assert.equal(state.published!.catalog.shops.length,2)
+  assert.equal(state.guard.blockedUntil,0)
+})
 // Pages serves `served`. With an expected hash it must match, like readBundle.
 const servedBy=(served:()=>Bundle)=>async(expected?:string)=>{
   const bundle=served()

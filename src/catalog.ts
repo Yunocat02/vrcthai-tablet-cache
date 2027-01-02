@@ -46,6 +46,12 @@ export function safeText(v:unknown,limit:number) {
   const t=clean(v,limit*4)
   return clean(t.replace(/(?:https?:\/\/|www\.|discord\.gg\/|(?:usr|grp|wrld)_[\w-]+|\S*@)\S*/gi,''),limit)
 }
+// Shop copy also drops Discord addresses typed without https://, as news copy does. An 18+
+// shop's invite must not reach the feed through its description. Kept out of safeText because
+// parseNews requires already published text to pass through safeText unchanged.
+function shopText(v:unknown,limit:number){
+  return safeText(clean(v,limit*4).replace(/discord(?:app)?\.com\/\S*/gi,''),limit)
+}
 // Thai has no spaces between words and uGUI breaks lines only at spaces. Mark each
 // boundary between two Thai words with U+200B; readers that ignore the field lose nothing.
 const thaiWords=new Intl.Segmenter('th',{granularity:'word'})
@@ -79,6 +85,8 @@ export function groupId(v:unknown){
   return typeof v==='string'&&groupPattern.test(v)?v:''
 }
 const DAY=86400, GMT7=7*3600
+// The most opening windows one shop may publish. validate() rejects a bundle above this limit.
+export const maxWindows=128
 const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']
 function clock(v:unknown) {
   if(typeof v!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(v))return null
@@ -125,7 +133,11 @@ export function expand(schedules:unknown, now:number) {
   }
   const sorted=[...result.values()].sort(([a,b],[c,d])=>a-c||b-d)
   const next=sorted.findIndex(([start])=>start>=midnight+7*DAY)
-  return {windows: next===-1?sorted:sorted.slice(0,next+1),scheduleUnknown,once:[...once.values()]}
+  const windows=next===-1?sorted:sorted.slice(0,next+1)
+  // Keep the earliest windows of an oversized schedule and mark it incomplete. Without this
+  // cap, one shop with too many rows fails validation and stops the refresh for every shop.
+  if(windows.length>maxWindows){windows.length=maxWindows;scheduleUnknown=true}
+  return {windows,scheduleUnknown,once:[...once.values()]}
 }
 
 export async function paginate(getPage:(offset:number)=>Promise<unknown>){
@@ -157,7 +169,7 @@ export function normalize(rows:unknown[], now:number, previousCount=0){
     check(dict(row)&&dict(row.shop_info),'CATALOG_SHAPE')
     const info=row.shop_info, id=idOf(info.shop_id)
     check(id,'CATALOG_ID')
-    const name=safeText(info.shop_name,96)
+    const name=shopText(info.shop_name,96)
     if(!name||info.is_archived!==false){excluded.add(id);continue}
     const s=status(row,now,'catalog')
     const tags=list(row.tags).filter(dict).map(t=>safeText(t.tag_name,32)).filter(Boolean)
@@ -170,9 +182,9 @@ export function normalize(rows:unknown[], now:number, previousCount=0){
       if(prior.status.occupants!==s.occupants) prior.status.occupants=null
       continue
     }
-    const worlds=[...new Set(list(row.locations).filter(dict).map(t=>safeText(t.location_name,120)).filter(Boolean))].slice(0,4)
+    const worlds=[...new Set(list(row.locations).filter(dict).map(t=>shopText(t.location_name,120)).filter(Boolean))].slice(0,4)
     const location=worlds[0]||''
-    const description=String(info.description_mode).toLowerCase()==='custom'?safeText(info.custom_description,480):''
+    const description=String(info.description_mode).toLowerCase()==='custom'?shopText(info.custom_description,480):''
     const {once,...schedule}=expand(row.schedules,now)
     const shop:Shop={id,name,slug:safeText(info.slug,96),description,location,adultOnly,
       tags:[...new Set(tags)].sort().slice(0,12),...schedule,logo:null,banner:null}

@@ -16,6 +16,7 @@ export function refreshSeconds(raw:string|undefined){
   check(Number.isInteger(minutes)&&minutes>=0&&minutes<=60,'PAGES_REFRESH_INVALID')
   return minutes===0?undefined:minutes*60
 }
+const parse=(body:Buffer)=>JSON.parse(body.toString('utf8'))
 export async function sync(){
   const e=process.env
   check(e.GITHUB_ACTIONS==='true'&&e.GITHUB_REPOSITORY==='Yunocat02/vrcthai-tablet-cache'&&
@@ -43,7 +44,7 @@ export async function sync(){
     async news(){
       const response=await https(new URL('https://api.vrcthai.com/vrchat/news'))
       check(response.status===200,'NEWS_HTTP')
-      return JSON.parse(response.body.toString('utf8'))
+      return parse(response.body)
     },
     now:()=>Math.floor(Date.now()/1000),
     ...guard,
@@ -55,11 +56,11 @@ export async function sync(){
       // reached the server: the 5-minute fetch rule counts every request that did. Live status
       // and news fall back to the last good data instead.
       const data=await retry(()=>https(new URL(SOURCE+'?limit=50&offset='+offset)),5000,unsent)
-      return JSON.parse(data.body.toString('utf8'))
+      return parse(data.body)
     },
     async live(etag){
       const response=await https(new URL(SOURCE+'/live-status'),{headers:etag?{'If-None-Match':etag}:{}})
-      return {status:response.status,etag:response.etag,data:response.status===200?JSON.parse(response.body.toString('utf8')):null}
+      return {status:response.status,etag:response.etag,data:response.status===200?parse(response.body):null}
     },
     async image(url,modified){
       const source=checkImage(url,hosts)

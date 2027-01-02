@@ -104,6 +104,13 @@ export async function buildAtlas(sources:Source[],now:number,load:LoadImage,prev
   accepts:(url:string)=>boolean=()=>true){
   const result:Atlas={sheets:[],pages:new Map(),indexes:{logo:{next:0,entries:{}},banner:{next:0,entries:{}}}}
   const pending=new Map<string,Task>()
+  // Group updates by URL, so an image shared by several shops or news items is fetched once.
+  const enqueue=(url:string,urlHash:string,due:number,update:Update)=>{
+    const task=pending.get(urlHash)??{url,urlHash,due,updates:[]}
+    task.due=Math.min(task.due,due)
+    task.updates.push(update)
+    pending.set(urlHash,task)
+  }
   const changes:Record<Kind,Pixels>={logo:new Map(),banner:new Map()}
   const eligible=new Set(sources.map(s=>keyFor(s.shop.id)))
   let missing=0,full=0,downloads=0,refused=0,held=0
@@ -129,11 +136,7 @@ export async function buildAtlas(sources:Source[],now:number,load:LoadImage,prev
       index.entries[key]=entry
       if(!same&&old?.present)changes[kind].set(slot,null)
       if(!url||same&&now-entry.checkedAt<3600)continue
-      const due=same?entry.checkedAt:0
-      const task=pending.get(urlHash)??{url,urlHash,due,updates:[]}
-      task.due=Math.min(due,task.due)
-      task.updates.push({kind,entry})
-      pending.set(urlHash,task)
+      enqueue(url,urlHash,same?entry.checkedAt:0,{kind,entry})
     }
   }
 
@@ -176,11 +179,7 @@ export async function buildAtlas(sources:Source[],now:number,load:LoadImage,prev
         entry=index.entries[key]={slot,urlHash:hash(url),checkedAt:now,present:false}
       }else if(now-entry.checkedAt<3600)continue
       if(!url)continue
-      const urlHash=hash(url),due=entry.checkedAt===now?0:entry.checkedAt
-      const task=pending.get(urlHash)??{url,urlHash,due,updates:[]}
-      task.due=Math.min(task.due,due)
-      task.updates.push({kind:'banner',entry,news:true})
-      pending.set(urlHash,task)
+      enqueue(url,hash(url),entry.checkedAt===now?0:entry.checkedAt,{kind:'banner',entry,news:true})
     }
     if(retained.size)index.next=Math.max(...retained)+1
     if(priorNews||index.next)result.indexes.news=index

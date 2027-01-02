@@ -16,7 +16,7 @@ export function checkImage(url:string,hosts:string[]){
 export function publicIp(ip:string){
   return ipaddr.process(ip).range()==='unicast'
 }
-export type Options={headers?:Record<string,string>,body?:string,max?:number,timeout?:number,idle?:number,connect?:number}
+export type Options={headers?:Record<string,string>,max?:number,timeout?:number,idle?:number,connect?:number}
 // api.vrcthai.com answers in about 2 s but can take 10-15 s more to send a 70 KB page.
 // The total limit covers the whole download, so it must allow for that slow body.
 // The idle limit still drops a connection that stops sending anything.
@@ -30,6 +30,7 @@ export function networkError(error:unknown){
   if(e&&typeof e.code==='string'&&/^E(?!RR_)[A-Z_]{2,30}$/.test(e.code))return new Error('NETWORK_'+e.code)
   return error
 }
+// Read-only by design: every request is a GET without a body.
 export function https(url:URL,opt:Options={}){
   const max=opt.max??4*1024*1024
   return new Promise<{status:number,body:Buffer,etag?:string,modified?:string}>((resolve,fail)=>{
@@ -42,7 +43,7 @@ export function https(url:URL,opt:Options={}){
       fail(!connected&&e instanceof Error&&e.message==='UPSTREAM_TIMEOUT'?new Error('NETWORK_CONNECT_TIMEOUT'):e)
     }
     const req=request(url,{
-      method:opt.body?'PATCH':'GET',agent:false,family:4,signal:AbortSignal.timeout(opt.timeout??TIMEOUT_MS),
+      method:'GET',agent:false,family:4,signal:AbortSignal.timeout(opt.timeout??TIMEOUT_MS),
       headers:{'User-Agent':'Yunocat-VRC-Thai-Tablet/1',...opt.headers},
       // Resolve once and use this same address for the connection, without redirects.
       lookup(host,_options,callback){
@@ -75,7 +76,7 @@ export function https(url:URL,opt:Options={}){
     // Socket inactivity, before or during the response.
     req.setTimeout(opt.idle??IDLE_MS,()=>{idle=true;req.destroy(new Error('UPSTREAM_TIMEOUT'))})
     req.on('error',reject)
-    req.end(opt.body)
+    req.end()
   })
 }
 // One more try after a pause, only for failures that may pass on their own (`when`).

@@ -1,11 +1,15 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
-import {mkdtempSync,rmSync} from 'node:fs'
+import {mkdtempSync} from 'node:fs'
+import {rm} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {guardStore} from '../src/guard.ts'
 import {initial} from '../src/sync.ts'
+
+// Git marks its object files read-only. The async rm() also removes those on Windows; rmSync does not.
+const remove=(dir:string)=>rm(dir,{recursive:true,force:true})
 
 test('guard reserves before use and rejects stale writers, busy readers and unrelated refs',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'vrcth-guard-test-'))
@@ -40,7 +44,7 @@ test('guard reserves before use and rejects stale writers, busy readers and unre
     const invalid=commit('Unrelated work')
     git('push','--force-with-lease='+ref+':'+seed,'origin',invalid+':'+ref)
     await assert.rejects(guardStore(dir).read(),/GUARD_REF_UNEXPECTED/)
-  }finally{rmSync(dir,{recursive:true,force:true})}
+  }finally{await remove(dir)}
 })
 test('an unreachable remote fails with a short code after one retry, without git output',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'vrcth-guard-test-'))
@@ -49,5 +53,5 @@ test('an unreachable remote fails with a short code after one retry, without git
     git('init','--quiet','-b','main')
     git('remote','add','origin',join(dir,'missing.git'))
     await assert.rejects(guardStore(dir,10).read(),(error:Error)=>error.message==='GUARD_GIT_FAILED')
-  }finally{rmSync(dir,{recursive:true,force:true})}
+  }finally{await remove(dir)}
 })

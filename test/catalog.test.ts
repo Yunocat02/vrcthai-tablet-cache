@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {expand,mergeLive,normalize,paginate,reuseLive,thaiBreaks,thaiCompounds,type StatusFile} from '../src/catalog.ts'
+import {expand,maxWindows,mergeLive,normalize,paginate,reuseLive,thaiBreaks,thaiCompounds,type StatusFile} from '../src/catalog.ts'
 import {demoRows,demoTime} from '../src/fixture.ts'
 
 const date=(v:string)=>Date.parse(v+'+07:00')/1000
@@ -68,6 +68,16 @@ test('DATA-03 publishes canonical community links for all-ages shops only',()=>{
   }
   assert.equal(shop('4').adultOnly,true)
 })
+test('DATA-03 a Discord address without https:// never reaches the feed through shop text',()=>{
+  const row=(text:string)=>({...sample(1),tags:[{tag_name:'18+'}],locations:[{location_name:'Hall '+text}],
+    shop_info:{...sample(1).shop_info,shop_name:'Bar '+text,description_mode:'custom',custom_description:'Join '+text+' tonight'}})
+  for(const text of ['discord.com/invite/Abc123','DiscordApp.com/invite/Abc123','https://discord.com/invite/Abc123','disc<b></b>ord.com/invite/Abc123']){
+    const {shop}=normalize([row(text)],demoTime)[0]
+    assert.deepEqual([shop.name,shop.location,shop.description],['Bar','Hall','Join tonight'],text)
+  }
+  // Naming the service is not an address.
+  assert.equal(normalize([row('our discord')],demoTime)[0].shop.description,'Join our discord tonight')
+})
 const weekly={schedule_type:'WEEKLY',is_active:true,schedule_value:'Friday',open_time:'22:00',close_time:'02:00'}
 test('TIME-01 Friday-to-Saturday [start,end) in GMT+7 and seven days plus next',()=>{
   const before=date('2026-12-12T01:59'), end=before+60
@@ -91,6 +101,18 @@ test('TIME-01 monthly 31 skips short months, leap day ONCE and invalid modes',()
   assert.equal(out.windows.length,2)
   assert.equal(out.windows[0][0],date('2028-02-29T19:00'))
   assert.equal(out.scheduleUnknown,true)
+})
+test('TIME-01 an oversized schedule keeps its earliest windows and is marked incomplete',()=>{
+  const hour=(n:number)=>String(n%24).padStart(2,'0')+':00'
+  const rows=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].flatMap(day=>
+    Array.from({length:24},(_,h)=>({...weekly,schedule_value:day,open_time:hour(h),close_time:hour(h+1)})))
+  const now=date('2026-12-12T00:30'),full=expand(rows,now)
+  assert.equal(full.windows.length,maxWindows)
+  assert.equal(full.scheduleUnknown,true)
+  assert.deepEqual(full.windows[0],[date('2026-12-12T00:00'),date('2026-12-12T01:00')])
+  // A busy but acceptable schedule is untouched.
+  const fine=expand(rows.slice(0,100),now)
+  assert.equal(fine.scheduleUnknown,false)
 })
 test('TIME-02 missing live ID is not a closure and timestamps must be plausible',()=>{
   const src=normalize([{...sample(1),is_open:true},sample(2)],demoTime)
